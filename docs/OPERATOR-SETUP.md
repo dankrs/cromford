@@ -256,7 +256,7 @@ The coordination plane. Skip to [step 4](#step-4-the-registry) if you are on
 Path A — you will be given `CONSOLE_URL`, `JOBS_URL` and `HARNESS_SECRET`.
 
 `bin/selfhost-install.sh --apply` creates the database under the name `harness-jobs`, sends the schema and deploys the worker, all with your ids.
-The secret and the `JOBS_URL` export below stay by hand, and the jobs row is not yet proven by a real run; see [SELF-HOST.md section 5](SELF-HOST.md#5-install).
+Set the secret with the command in [SELF-HOST.md section 5](SELF-HOST.md#5-install). The `JOBS_URL` export stays by hand, below. The jobs row is not yet proven by a real run.
 
 ```bash
 cd /root/harness-checkout/worker/jobs

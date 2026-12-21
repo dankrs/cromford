@@ -272,12 +272,13 @@ command again: the rows in your ledger print `recorded`, and apply builds the
 rest. When the older run finished all its rows, that is only `harness-jobs`.
 
 Apply sets no worker secret. Until `HARNESS_SECRET` is set, every route of
-`harness-jobs` behind its shared bearer answers 401. The one exception is a
-GET with the QA read token, and apply does not set that token either. The
-webhook, CI and board routes of `harness-jobs` check their own credentials,
-not this bearer. Until you
-set the other secrets, the locks worker accepts no token, and the watchdog's
-timer does nothing for a box that never pinged. Set each secret by hand from
+`harness-jobs` behind its shared bearer answers 401. A set of routes runs
+before that bearer check, and each of their handlers makes its own check. One
+of them, the health route of the hosted board, takes no credential. The worker
+also accepts a QA read token. Apply does not set that token, so on a fresh
+install that path is closed. Until you set the other secrets, the locks
+worker accepts no token, and the watchdog's timer does nothing for a box that
+never pinged. Set each secret by hand from
 the root of your clone, with the same `CLOUDFLARE_API_TOKEN` in the
 environment and `CLOUDFLARE_ACCOUNT_ID` set to your account id. The root has
 no wrangler config, so the command names the worker with `--name`:
@@ -286,8 +287,8 @@ no wrangler config, so the command names the worker with `--name`:
 npx wrangler secret put <NAME> --name <worker>
 ```
 
-This form was read from the wrangler 4.176.0 source. It was not run in this
-version of the installer, and `npx` does not pin the wrangler version. For
+This form was read from the wrangler 4.176.0 source. Nobody ran the command
+to check the form. `npx` does not pin the wrangler version. For
 another version, check `wrangler secret put --help`. In a terminal, wrangler
 asks for the value. With no terminal, it reads the value from stdin.
 `HARNESS_SECRET` goes on `harness-jobs` and on `harness-watchdog`.
