@@ -29,10 +29,14 @@ Doc: SELF-HOST, OPERATOR-SETUP
 - The generators and `npm ci` run with no `CLOUDFLARE_API_TOKEN` in their
   environment and with stdin from `/dev/null`. No file of the operator's tree
   changes.
-- They also run with none of these 8 Cloudflare credential variables, which
-  wrangler 4.176.0 reads: `CF_API_TOKEN`, `CLOUDFLARE_API_KEY`,
-  `CF_API_KEY`, `CLOUDFLARE_EMAIL`, `CF_EMAIL`, `CLOUDFLARE_ACCESS_CLIENT_ID`,
-  `CLOUDFLARE_ACCESS_CLIENT_SECRET` and `WRANGLER_CF_AUTHORIZATION_TOKEN`.
+- They also run with none of these 11 variables, which wrangler 4.176.0 reads
+  and which can carry a Cloudflare credential: `CF_API_TOKEN`,
+  `CLOUDFLARE_API_KEY`, `CF_API_KEY`, `CLOUDFLARE_EMAIL`, `CF_EMAIL`,
+  `CLOUDFLARE_ACCESS_CLIENT_ID`, `CLOUDFLARE_ACCESS_CLIENT_SECRET`,
+  `WRANGLER_CF_AUTHORIZATION_TOKEN`, `CF_PAGES_UPLOAD_JWT`,
+  `WRANGLER_BASIN_SQL_AUTH_TOKEN` and `CLOUDFLARE_API_HEADERS` (extra headers
+  for wrangler's API requests; one can be a credential). The list is what the
+  wrangler 4.176.0 source showed on 2026-12-21.
   `npm ci` runs the install scripts of the packages it installs. The lockfile
   has no such script today, but a later lockfile can add one.
 - When the jobs row has work, the preflight also refuses, with exit 4 and

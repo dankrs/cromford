@@ -18,10 +18,10 @@
 #   J2  the jobs config holds the operator's ids; the whole schema went to D1 before the deploy
 #   J3  the temp tree at deploy time held the generated inputs, agent-core and node_modules
 #   J4  the operator's tree is byte-identical after the run and the temp folder is gone
-#   J5  npm ran once, in the temp worker folder, with no token, no other credential and no stdin;
-#       no generator saw the token or another credential
+#   J5  npm ran once, in the temp worker folder, with no token, none of $OTHER_CREDS and no stdin;
+#       no generator saw the token or one of $OTHER_CREDS
 #   J6  rerun: 0 calls, no token, and no npm, jq, npx, timeout or find on PATH
-#   J5g each generator ran once, in order, with its exact args, no token, no other credential and no stdin
+#   J5g each generator ran once, in order, with its exact args, no token, none of $OTHER_CREDS and no stdin
 #   J7  a step fails: rc 5, no jobs deploy, no ledger line for it; the same command resumes
 #       (a: a generator fails, e: an empty output, f: no output over a stale copy,
 #        b: npm fails, c: the 3rd schema chunk fails, d: the deploy fails)
@@ -49,13 +49,15 @@ ok()  { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 TOKEN=fixture-do-not-ship-cf-token
-# The other Cloudflare credential variables that wrangler 4.176.0 reads. Every
-# case runs with each one exported, as in the shell of an operator who uses
-# another credential for another project. The stubs of npm, jq and the FAKE
-# generators log the names they see.
-export OTHER_CREDS="CF_API_TOKEN CLOUDFLARE_API_KEY CF_API_KEY CLOUDFLARE_EMAIL CF_EMAIL CLOUDFLARE_ACCESS_CLIENT_ID CLOUDFLARE_ACCESS_CLIENT_SECRET WRANGLER_CF_AUTHORIZATION_TOKEN"
+# 11 variables besides CLOUDFLARE_API_TOKEN that can carry a Cloudflare
+# credential, found in the wrangler 4.176.0 source on 2026-12-21
+# (CLOUDFLARE_API_HEADERS holds extra request headers). Every case runs with
+# each one exported, as in the shell of an operator who uses another credential
+# for another project. The stubs of npm, jq and the FAKE generators log the
+# names they see.
+export OTHER_CREDS="CF_API_TOKEN CLOUDFLARE_API_KEY CF_API_KEY CLOUDFLARE_EMAIL CF_EMAIL CLOUDFLARE_ACCESS_CLIENT_ID CLOUDFLARE_ACCESS_CLIENT_SECRET WRANGLER_CF_AUTHORIZATION_TOKEN CF_PAGES_UPLOAD_JWT WRANGLER_BASIN_SQL_AUTH_TOKEN CLOUDFLARE_API_HEADERS"
 for v in $OTHER_CREDS; do export "$v=fixture-do-not-ship-$v"; done
-[ "$(bash -c 'for v in $OTHER_CREDS; do [ -n "${!v:-}" ] && printf x; done')" = xxxxxxxx ] && ok || bad "setup: a child does not see the 8 fixture credentials"
+[ "$(bash -c 'for v in $OTHER_CREDS; do [ -n "${!v:-}" ] && printf x; done')" = xxxxxxxxxxx ] && ok || bad "setup: a child does not see the 11 fixture credentials"
 # Made here and not written out: tests/no-client-identifiers-test.sh refuses a
 # 32-hex literal that is not all zeros.
 ACCT=$(printf 'a1%.0s' $(seq 1 16))   # the account id of the settings
@@ -209,7 +211,7 @@ no_temp && ok || bad "J4 the temp folder is still there"
 # ── J5: npm and the token ────────────────────────────────────────────────────
 [ "$(grep -c . "$NPM_LOG")" = 1 ] && ok || bad "J5 npm ran $(grep -c . "$NPM_LOG") times, want 1"
 grep -qE '^ci --omit=dev --no-audit --no-fund\|token=unset\|cwd=.*/selfhost-install\.[^/]*/harness-jobs/worker/jobs\|stdin=/dev/null\|creds=none$' "$NPM_LOG" && ok || bad "J5 the npm call: $(cat "$NPM_LOG")"
-[ ! -s "$T/jq-creds.log" ] && ok || bad "J5 a generator ran jq with another Cloudflare credential in its environment: $(head -1 "$T/jq-creds.log")"
+[ ! -s "$T/jq-creds.log" ] && ok || bad "J5 a generator ran jq with one of \$OTHER_CREDS in its environment: $(head -1 "$T/jq-creds.log")"
 [ "$(calls_n)" -gt 0 ] && [ "$(grep -c "|acct=$ACCT|token=set|cwd=[^|]*|stdin=/dev/null\$" "$STUB_LOG")" = "$(calls_n)" ] && ok || bad "J5 not every wrangler call had the account id, the token and no stdin"
 grep -qF "$TOKEN" "$STUB_LOG" "$NPM_LOG" "$T/j1.out" "$T/j1.err" "$ST/ledger.tsv" && bad "J5 the token value was written somewhere" || ok
 [ ! -s "$T/jq-token.log" ] && ok || bad "J5 a generator ran jq with the token in its environment: $(head -1 "$T/jq-token.log")"
