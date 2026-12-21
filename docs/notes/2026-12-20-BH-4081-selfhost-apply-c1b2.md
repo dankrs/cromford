@@ -29,6 +29,12 @@ Doc: SELF-HOST, OPERATOR-SETUP
 - The generators and `npm ci` run with no `CLOUDFLARE_API_TOKEN` in their
   environment and with stdin from `/dev/null`. No file of the operator's tree
   changes.
+- They also run with none of these 8 Cloudflare credential variables, which
+  wrangler 4.176.0 reads: `CF_API_TOKEN`, `CLOUDFLARE_API_KEY`,
+  `CF_API_KEY`, `CLOUDFLARE_EMAIL`, `CF_EMAIL`, `CLOUDFLARE_ACCESS_CLIENT_ID`,
+  `CLOUDFLARE_ACCESS_CLIENT_SECRET` and `WRANGLER_CF_AUTHORIZATION_TOKEN`.
+  `npm ci` runs the install scripts of the packages it installs. The lockfile
+  has no such script today, but a later lockfile can add one.
 - When the jobs row has work, the preflight also refuses, with exit 4 and
   before any call: no `npm`, no `jq`, a generator absent from `bin/`, or a
   `find` that does not know `-printf`. `bin/schema-build.sh` needs GNU `find`.
@@ -121,6 +127,15 @@ Choices of the builder, not of the operator:
   needs an installer change. Until then the bundle fails and the row fails.
 - `worker/jobs` and `catalog` are copied whole, about 22 MB today.
 - The wrangler version is not pinned.
+- `wrangler deploy` runs the `build.command` of `worker/jobs/wrangler.jsonc`
+  in a shell, as its own child. In wrangler 4.176.0 that child gets the whole
+  environment of wrangler, the token included. The command runs 3 scripts
+  with `node`: `scripts/routes-build.mjs`, `scripts/core-registries-build.mjs`
+  and `scripts/retention-build.mjs`. They are the temp tree's copies of files
+  of the repo under `worker/jobs/scripts`. Their static imports are `node:`
+  modules and files of `worker/jobs/src/lib`. Of the 3 worker configs
+  (`worker/jobs`, `worker/watchdog`, `locks-worker`), only the jobs config
+  has a build command.
 
 ## Next slices
 

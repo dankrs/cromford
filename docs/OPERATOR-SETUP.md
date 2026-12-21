@@ -257,6 +257,11 @@ Path A — you will be given `CONSOLE_URL`, `JOBS_URL` and `HARNESS_SECRET`.
 
 `bin/selfhost-install.sh --apply` creates the database under the name `harness-jobs`, sends the schema and deploys the worker, all with your ids.
 Set the secret with the command in [SELF-HOST.md section 5](SELF-HOST.md#5-install). The `JOBS_URL` export stays by hand, below. The jobs row is not yet proven by a real run.
+If you ran apply, do not run the commands in the block below.
+Apply does not print the worker's URL.
+The deployed config keeps `"name": "harness-jobs"` and `"workers_dev": true` from `worker/jobs/wrangler.jsonc`.
+So the URL is `https://harness-jobs.<your workers.dev subdomain>.workers.dev`, with the subdomain of `HARNESS_WORKERS_SUBDOMAIN` in your `selfhost.conf`.
+This URL form is not yet seen on a real run.
 
 ```bash
 cd /root/harness-checkout/worker/jobs

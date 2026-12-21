@@ -236,6 +236,10 @@ it in a temp tree with the layout of the repo:
 - It deploys the worker.
 
 The generators and `npm ci` get no Cloudflare token in their environment.
+They also get none of these 8 Cloudflare credential variables, which wrangler
+4.176.0 reads: `CF_API_TOKEN`, `CLOUDFLARE_API_KEY`, `CF_API_KEY`,
+`CLOUDFLARE_EMAIL`, `CF_EMAIL`, `CLOUDFLARE_ACCESS_CLIENT_ID`,
+`CLOUDFLARE_ACCESS_CLIENT_SECRET` and `WRANGLER_CF_AUTHORIZATION_TOKEN`.
 
 A full apply on a clean account makes about 50 calls through `npx` today,
 plus 1 `npm ci`. Building the 4 generated files took about 12 s on a test
@@ -253,8 +257,9 @@ print first. The action says what happened to the row:
 - `skip(<term>)`: a setting turns the row off.
 - `pending(<slice>)`: a later version of the installer creates it. Build it
   by hand today.
-- `failed`: a Cloudflare call or the ledger write failed. Apply stops at this
-  row and prints the cause.
+- `failed`: a Cloudflare call or the ledger write failed, or a local step of
+  a worker row failed: `ids`, `copy`, `config`, `compose` (a generator) or
+  `install` (`npm ci`). Apply stops at this row and prints the cause.
 
 Apply appends one line to `<state-dir>/ledger.tsv` for each `created`,
 `deployed` and `exists` row, as soon as Cloudflare confirms it. It never
