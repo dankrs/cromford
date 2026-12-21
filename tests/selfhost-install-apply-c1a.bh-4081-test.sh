@@ -19,6 +19,13 @@
 #   A6  each call had the account id, the token, the state dir as cwd, no stdin
 #   A7  rows of later slices print pending(<slice>) and get no call
 #   A8  the dry-run after an apply differs only in `recorded`; --help names rc 5
+#   F1  a failed row: rc 5, the rows before it stay recorded, the same command resumes
+#   F2  the token value is in no output and no file, also when wrangler prints it
+#   F3  a failed lookup tries no create      F4  wrangler cannot start: rc 5
+#   R1  a ledger with no final newline       R2  a state path with a space
+#   R3  near-match names are not the resource
+#   R4  a ledger append that fails after the create: rc 5, the next run heals
+#   R5  --state names a file: rc 4 before any call
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-install-apply-c1a.bh-4081-test.sh
 set -uo pipefail
@@ -232,6 +239,74 @@ bash "$SH" --config "$T/full.conf" --dry-run 2>/dev/null \
 bash "$SH" --config "$T/full.conf" --dry-run --state "$T/a1/state" 2>/dev/null | sed '/^SUMMARY /d' > "$T/a8.got"
 [ -s "$T/a8.want" ] && cmp -s "$T/a8.want" "$T/a8.got" && ok || bad "A8 the dry-run after an apply differs in more than the 4 recorded rows"
 bash "$SH" --help 2>/dev/null | grep -q '5 a provider call failed' && ok || bad "A8 --help does not name exit 5"
+
+# ── F1: the third storage row fails ──────────────────────────────────────────
+fresh f1; echo 'kv namespace create' > "$STUB_CLOUD/fail"; apply
+[ "$RC" = 5 ] && ok || bad "F1 rc=$RC, want 5"
+[ "$(ledger_n)" = 2 ] && ok || bad "F1 ledger has $(ledger_n) lines, want the 2 rows confirmed before the failure"
+has "RESOURCE cloudflare kv harness-watchdog failed from=fixed" && ok || bad "F1 no failed row"
+grep -q 'acme-backup' <<< "$OUT" && bad "F1 a row after the failure was tried or printed" || ok
+grep -q $'\tkv\t' "$ST/ledger.tsv" && bad "F1 the failed row is in the ledger" || ok
+grep -qE '^SUMMARY .* created=2 exists=0 recorded=0 .* failed=1 live_calls=[0-9]+ writes=2$' <<< "$OUT" && ok || bad "F1 summary: $(grep '^SUMMARY' <<< "$OUT")"
+grep -qF 'selfhost-install: cloudflare kv harness-watchdog: create failed (rc 1); 2 row(s) of this run are in the ledger; fix the cause and run the same command again' <<< "$ERR" && ok || bad "F1 stderr: $ERR"
+
+# ── F2: the token value is nowhere. The stub prints it when it fails, so the
+# redaction is live. These run before the F1 resume writes f1.out and f1.err again.
+grep -qF '  ✘ [ERROR] stub failure token=***' "$T/f1.err" && ok || bad "F2 the wrangler output is not on stderr, redacted: $ERR"
+grep -rqF "$TOKEN" "$T/f1" && bad "F2 the token value is under the state or stub dir" || ok
+grep -qF "$TOKEN" "$T/f1.out" "$T/f1.err" && bad "F2 the token value is in the output" || ok
+
+# ── F1 resume: the same command finishes the run ─────────────────────────────
+mv "$STUB_CLOUD/fail" "$STUB_CLOUD/fail.off"; apply
+[ "$RC" = 0 ] && ok || bad "F1 resume rc=$RC ($ERR)"
+[ "$(ledger_n)" = 4 ] && ok || bad "F1 resume: ledger has $(ledger_n) lines, want 4"
+grep -q ' created=2 exists=0 recorded=2 ' <<< "$OUT" && ok || bad "F1 resume summary: $(grep '^SUMMARY' <<< "$OUT")"
+
+# ── F3: a lookup that fails; no create is tried ──────────────────────────────
+fresh f3; echo 'd1 list' > "$STUB_CLOUD/fail"; apply
+[ "$RC" = 5 ] && ok || bad "F3 rc=$RC, want 5"
+[ ! -s "$ST/ledger.tsv" ] && ok || bad "F3 a failed lookup wrote the ledger"
+grep -q '^d1 create' "$STUB_LOG" && bad "F3 a create was tried after a failed lookup" || ok
+grep -qF 'cloudflare d1 harness-jobs: lookup failed (rc 1); 0 row(s)' <<< "$ERR" && ok || bad "F3 stderr: $ERR"
+
+# ── F4: wrangler cannot start ────────────────────────────────────────────────
+fresh f4; : > "$STUB_CLOUD/npmfail"; apply
+[ "$RC" = 5 ] && ok || bad "F4 rc=$RC, want 5"
+[ ! -s "$ST/ledger.tsv" ] && ok || bad "F4 wrote the ledger"
+grep -qF 'lookup failed (rc 87)' <<< "$ERR" && ok || bad "F4 stderr does not name rc 87: $ERR"
+
+# ── R1: a ledger with no newline at its end ──────────────────────────────────
+fresh r1; mkdir -p "$ST"; printf 'fly\tapp\told-app\tx\t2026-10-04T00:00:00Z' > "$ST/ledger.tsv"; apply
+[ "$(ledger_n)" = 5 ] && ok || bad "R1 ledger has $(ledger_n) lines, want 5"
+grep -qx $'fly\tapp\told-app\tx\t2026-10-04T00:00:00Z' "$ST/ledger.tsv" && ok || bad "R1 the hand-written line was glued to a new one"
+
+# ── R2: a state path with a space ────────────────────────────────────────────
+fresh r2; ST="$T/r2/my state"; apply
+[ "$RC" = 0 ] && [ "$(ledger_n)" = 4 ] && ok || bad "R2 a state path with a space: rc=$RC, $(ledger_n) lines ($ERR)"
+
+# ── R3: near-match names at the provider ─────────────────────────────────────
+fresh r3
+echo old-id > "$STUB_CLOUD/d1/harness-jobs-old"; echo x > "$STUB_CLOUD/r2/acme-backup-2"; echo k > "$STUB_CLOUD/kv/harness-watchdog_preview"
+apply
+grep -q ' created=4 exists=0 ' <<< "$OUT" && ok || bad "R3 a near-match name was taken for the resource: $(grep '^SUMMARY' <<< "$OUT")"
+grep -q 'old-id' "$ST/ledger.tsv" 2>/dev/null && bad "R3 the ledger holds the id of another database" || ok
+
+# ── R4: the create succeeds and the ledger append fails ──────────────────────
+fresh r4; mkdir -p "$ST/ledger.tsv"; apply
+[ "$RC" = 5 ] && ok || bad "R4 rc=$RC, want 5"
+grep -qF 'cloudflare d1 harness-jobs: ledger write failed' <<< "$ERR" && ok || bad "R4 stderr: $ERR"
+[ -f "$STUB_CLOUD/d1/harness-jobs" ] && ok || bad "R4 the resource was not created"
+has "RESOURCE cloudflare d1 harness-jobs failed from=fixed" && ok || bad "R4 the row is not failed"
+rmdir "$ST/ledger.tsv"; apply
+[ "$RC" = 0 ] && ok || bad "R4 heal rc=$RC ($ERR)"
+has "RESOURCE cloudflare d1 harness-jobs exists from=fixed" && ok || bad "R4 the next run did not record the resource as exists"
+
+# ── R5: --state names a file ─────────────────────────────────────────────────
+fresh r5; : > "$T/r5/afile"; ST="$T/r5/afile"; apply
+[ "$RC" = 4 ] && ok || bad "R5 rc=$RC, want 4"
+[ -z "$OUT" ] && ok || bad "R5 a refused apply printed: $OUT"
+[ "$(calls_n)" = 0 ] && ok || bad "R5 a refused apply made calls"
+grep -qxF "  $T/r5/afile exists and is not a directory" <<< "$ERR" && ok || bad "R5 stderr: $ERR"
 
 [ ! -s "$T/forbidden.log" ] && ok || bad "a network tool other than npx was called: $(cat "$T/forbidden.log")"
 echo "selfhost-install-apply-c1a.bh-4081: $PASS passed, $FAIL failed"

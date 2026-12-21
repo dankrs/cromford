@@ -301,19 +301,28 @@ cf_create() {  # cf_create <kind> <name>
     r2) cf_call r2 bucket create "$2" ;;
   esac
 }
-ledger_add() {  # ledger_add <provider> <kind> <name> <id>
-  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$NOW" >> "$STATE/ledger.tsv" && N_WRITES=$((N_WRITES+1))
+ledger_add() {  # ledger_add <provider> <kind> <name> <id> — rc 1 when the append fails
+  local f="$STATE/ledger.tsv"
+  # A hand-edited ledger can end with no newline; the new line must not join it.
+  if [ -s "$f" ] && [ -n "$(tail -c 1 "$f" 2>/dev/null)" ]; then echo >> "$f" || return 1; fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$NOW" >> "$f" || return 1
+  N_WRITES=$((N_WRITES+1))
 }
 apply_row() {  # apply_row <row index> <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
-  local prov="${R_PROV[$1]}" kind="${R_KIND[$1]}" name="$2" rc
+  local prov="${R_PROV[$1]}" kind="${R_KIND[$1]}" name="$2" rc act=exists
   ACT=failed
   cf_lookup "$kind" "$name"; rc=$?
   if [ "$rc" = 2 ]; then FAIL_STEP=lookup; FAIL_RC=$CF_RC; return; fi
-  if [ "$rc" = 0 ]; then ledger_add "$prov" "$kind" "$name" "$CF_ID"; ACT=exists; return; fi
-  cf_create "$kind" "$name" || { FAIL_RC=$?; FAIL_STEP=create; return; }
-  if [ "$kind" = r2 ]; then CF_ID="$name"   # a bucket's id is its name
-  elif ! cf_lookup "$kind" "$name"; then FAIL_STEP="id lookup"; FAIL_RC=$CF_RC; return; fi
-  ledger_add "$prov" "$kind" "$name" "$CF_ID"; ACT=created
+  if [ "$rc" = 1 ]; then
+    act=created
+    cf_create "$kind" "$name" || { FAIL_RC=$?; FAIL_STEP=create; return; }
+    if [ "$kind" = r2 ]; then CF_ID="$name"   # a bucket's id is its name
+    elif ! cf_lookup "$kind" "$name"; then FAIL_STEP="id lookup"; FAIL_RC=$CF_RC; return; fi
+  fi
+  # The resource is at the provider now. When this append fails, the next run
+  # finds it by lookup and records it as `exists`.
+  ledger_add "$prov" "$kind" "$name" "$CF_ID" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return; }
+  ACT="$act"
 }
 
 # The preflight ends before the first RESOURCE line prints. It runs only when a
@@ -333,6 +342,7 @@ if [ "$MODE" = apply ]; then
     [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || PRE+=("CLOUDFLARE_API_TOKEN is not set in the environment")
     command -v npx >/dev/null 2>&1 || PRE+=("npx is not on PATH (wrangler runs through it)")
     command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
+    [ ! -e "$STATE" ] || [ -d "$STATE" ] || PRE+=("$STATE exists and is not a directory")
     if [ "${#PRE[@]}" -gt 0 ]; then
       echo "selfhost-install: --apply refused, nothing was created:" >&2
       printf '  %s\n' ${PRE[@]+"${PRE[@]}"} >&2
@@ -370,8 +380,13 @@ for i in "${!R_ID[@]}"; do
     N_RES=$((N_RES+1))
     echo "RESOURCE ${R_PROV[$i]} ${R_KIND[$i]} $name $act from=${R_FROM[$i]}"
     if [ "$act" = failed ]; then
+      # The run stops at the first failed row. The wrangler output goes to
+      # stderr with the token value replaced, in case a tool printed it.
       echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; fix the cause and run the same command again" >&2
-      exit 5
+      tok="${CLOUDFLARE_API_TOKEN:-}"
+      [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
+      [ -z "$CF_OUT" ] || printf '%s\n' "$CF_OUT" | tail -n 20 | sed 's/^/  /' >&2
+      break 2
     fi
   done
   [ -z "$ft" ] || continue
@@ -389,6 +404,7 @@ done
 # lines are plan output, and apply does not act on them yet.
 if [ "$MODE" = apply ]; then
   echo "SUMMARY resources=$N_RES created=$N_CREATED exists=$N_EXISTS recorded=$N_REC skipped=$N_SKIP pending=$N_PEND failed=$N_FAIL live_calls=$N_CALLS writes=$N_WRITES"
+  [ "$N_FAIL" = 0 ] || exit 5
   if [ "$(get SELFHOST_MODEL_AUTH)" = api-key ] || [ "$lock" = claude ]; then
     echo "selfhost-install: --apply does not write SETTING rows yet; write each SETTING row with bin/load-project.sh --claude-auth <mode> [--runner-lock claude] [--fly-app <app>], or on the console Settings > hub > PROJECT ACCOUNTS (cost_ceiling.<project>)" >&2
   fi
