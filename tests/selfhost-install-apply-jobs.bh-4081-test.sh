@@ -18,9 +18,10 @@
 #   J2  the jobs config holds the operator's ids; the whole schema went to D1 before the deploy
 #   J3  the temp tree at deploy time held the generated inputs, agent-core and node_modules
 #   J4  the operator's tree is byte-identical after the run and the temp folder is gone
-#   J5  npm ran once, in the temp worker folder, with no token and no stdin; no generator saw the token
+#   J5  npm ran once, in the temp worker folder, with no token, no other credential and no stdin;
+#       no generator saw the token or another credential
 #   J6  rerun: 0 calls, no token, and no npm, jq, npx, timeout or find on PATH
-#   J5g each generator ran once, in order, with its exact args, no token and no stdin
+#   J5g each generator ran once, in order, with its exact args, no token, no other credential and no stdin
 #   J7  a step fails: rc 5, no jobs deploy, no ledger line for it; the same command resumes
 #       (a: a generator fails, e: an empty output, f: no output over a stale copy,
 #        b: npm fails, c: the 3rd schema chunk fails, d: the deploy fails)
@@ -48,6 +49,13 @@ ok()  { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 TOKEN=fixture-do-not-ship-cf-token
+# The other Cloudflare credential variables that wrangler 4.176.0 reads. Every
+# case runs with each one exported, as in the shell of an operator who uses
+# another credential for another project. The stubs of npm, jq and the FAKE
+# generators log the names they see.
+export OTHER_CREDS="CF_API_TOKEN CLOUDFLARE_API_KEY CF_API_KEY CLOUDFLARE_EMAIL CF_EMAIL CLOUDFLARE_ACCESS_CLIENT_ID CLOUDFLARE_ACCESS_CLIENT_SECRET WRANGLER_CF_AUTHORIZATION_TOKEN"
+for v in $OTHER_CREDS; do export "$v=fixture-do-not-ship-$v"; done
+[ "$(bash -c 'for v in $OTHER_CREDS; do [ -n "${!v:-}" ] && printf x; done')" = xxxxxxxx ] && ok || bad "setup: a child does not see the 8 fixture credentials"
 # Made here and not written out: tests/no-client-identifiers-test.sh refuses a
 # 32-hex literal that is not all zeros.
 ACCT=$(printf 'a1%.0s' $(seq 1 16))   # the account id of the settings
@@ -81,18 +89,20 @@ for t in wrangler fly flyctl gh curl wget git; do
 done
 : > "$T/forbidden.log"
 selfhost_wrangler_stub "$T/stubs"
-# npm: logs <args>|token=set/unset|cwd=<dir>|stdin=<target> to $NPM_LOG, then
-# fails when $STUB_CLOUD/npmcifail exists, else makes node_modules/.stub-npm.
+# npm: logs <args>|token=set/unset|cwd=<dir>|stdin=<target>|creds=<names>
+# to $NPM_LOG (<names>: the $OTHER_CREDS it sees, or none), then fails when
+# $STUB_CLOUD/npmcifail exists, else makes node_modules/.stub-npm.
 cat > "$T/stubs/npm" <<'STUB'
 #!/bin/bash
 tok=unset; [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && tok=set
-printf '%s|token=%s|cwd=%s|stdin=%s\n' "$*" "$tok" "$PWD" "$(readlink "/proc/$$/fd/0")" >> "$NPM_LOG"
+cr=""; for v in $OTHER_CREDS; do [ -z "${!v:-}" ] || cr+="$v,"; done
+printf '%s|token=%s|cwd=%s|stdin=%s|creds=%s\n' "$*" "$tok" "$PWD" "$(readlink "/proc/$$/fd/0")" "${cr:-none}" >> "$NPM_LOG"
 if [ -f "$STUB_CLOUD/npmcifail" ]; then echo "npm error code ECONNRESET"; exit 1; fi
 mkdir -p node_modules && : > node_modules/.stub-npm
 STUB
 # jq: the real jq. 3 generators call it, so a call that has the token in its
-# environment is logged.
-printf '#!/bin/bash\n[ -z "${CLOUDFLARE_API_TOKEN:-}" ] || echo "jq $*" >> "%s/jq-token.log"\nexec %q "$@"\n' "$T" "$(command -v jq)" > "$T/stubs/jq"
+# environment is logged, and so is a call that has one of $OTHER_CREDS.
+printf '#!/bin/bash\n[ -z "${CLOUDFLARE_API_TOKEN:-}" ] || echo "jq $*" >> "%s/jq-token.log"\nfor v in $OTHER_CREDS; do [ -z "${!v:-}" ] || echo "$v jq $*" >> "%s/jq-creds.log"; done\nexec %q "$@"\n' "$T" "$T" "$(command -v jq)" > "$T/stubs/jq"
 chmod +x "$T/stubs/npm" "$T/stubs/jq"
 export PATH="$T/stubs:$PATH"
 
@@ -198,7 +208,8 @@ no_temp && ok || bad "J4 the temp folder is still there"
 
 # ── J5: npm and the token ────────────────────────────────────────────────────
 [ "$(grep -c . "$NPM_LOG")" = 1 ] && ok || bad "J5 npm ran $(grep -c . "$NPM_LOG") times, want 1"
-grep -qE '^ci --omit=dev --no-audit --no-fund\|token=unset\|cwd=.*/selfhost-install\.[^/]*/harness-jobs/worker/jobs\|stdin=/dev/null$' "$NPM_LOG" && ok || bad "J5 the npm call: $(cat "$NPM_LOG")"
+grep -qE '^ci --omit=dev --no-audit --no-fund\|token=unset\|cwd=.*/selfhost-install\.[^/]*/harness-jobs/worker/jobs\|stdin=/dev/null\|creds=none$' "$NPM_LOG" && ok || bad "J5 the npm call: $(cat "$NPM_LOG")"
+[ ! -s "$T/jq-creds.log" ] && ok || bad "J5 a generator ran jq with another Cloudflare credential in its environment: $(head -1 "$T/jq-creds.log")"
 [ "$(calls_n)" -gt 0 ] && [ "$(grep -c "|acct=$ACCT|token=set|cwd=[^|]*|stdin=/dev/null\$" "$STUB_LOG")" = "$(calls_n)" ] && ok || bad "J5 not every wrangler call had the account id, the token and no stdin"
 grep -qF "$TOKEN" "$STUB_LOG" "$NPM_LOG" "$T/j1.out" "$T/j1.err" "$ST/ledger.tsv" && bad "J5 the token value was written somewhere" || ok
 [ ! -s "$T/jq-token.log" ] && ok || bad "J5 a generator ran jq with the token in its environment: $(head -1 "$T/jq-token.log")"
@@ -236,7 +247,8 @@ cat > "$T/recorder.sh" <<'REC'
 me=${0##*/}; to=""; prev=""
 for a in "$@"; do [ "$prev" = --to ] && to="$a"; prev="$a"; done
 tok=unset; [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && tok=set
-printf '%s %s|token=%s|stdin=%s\n' "$me" "$*" "$tok" "$(readlink "/proc/$$/fd/0")" >> "$GEN_LOG"
+cr=""; for v in $OTHER_CREDS; do [ -z "${!v:-}" ] || cr+="$v,"; done
+printf '%s %s|token=%s|stdin=%s|creds=%s\n' "$me" "$*" "$tok" "$(readlink "/proc/$$/fd/0")" "${cr:-none}" >> "$GEN_LOG"
 case "$(cat "$GEN_MODE" 2>/dev/null)" in
   "fail $me")  echo "$me: fixture failure"; exit 1 ;;
   "empty $me") : > "$to"; exit 0 ;;
@@ -256,10 +268,10 @@ use_tree "$FAKE"; fresh j5g; apply
 [ "$RC" = 0 ] && ok || bad "J5g rc=$RC, want 0 ($ERR)"
 gt=$(sed -n 's/^lanes-build\.sh --root [^|]* --to \(.*\)\/catalog\/lanes\.json|.*/\1/p' "$GEN_LOG")
 case "$gt" in "$T/tmp/selfhost-install."*/harness-jobs) ok ;; *) bad "J5g the lanes output is not in a temp harness-jobs tree: ${gt:-none}" ;; esac
-want="lanes-build.sh --root $FAKE --to $gt/catalog/lanes.json|token=unset|stdin=/dev/null
-llm-sites-build.sh --compose --repo $FAKE --to $gt/catalog/llm-sites.json|token=unset|stdin=/dev/null
-context-budgets-build.sh --compose --repo $FAKE --to $gt/catalog/context-budgets.json|token=unset|stdin=/dev/null
-schema-build.sh --root $FAKE --worker jobs --to $gt/worker/jobs/schema.sql|token=unset|stdin=/dev/null"
+want="lanes-build.sh --root $FAKE --to $gt/catalog/lanes.json|token=unset|stdin=/dev/null|creds=none
+llm-sites-build.sh --compose --repo $FAKE --to $gt/catalog/llm-sites.json|token=unset|stdin=/dev/null|creds=none
+context-budgets-build.sh --compose --repo $FAKE --to $gt/catalog/context-budgets.json|token=unset|stdin=/dev/null|creds=none
+schema-build.sh --root $FAKE --worker jobs --to $gt/worker/jobs/schema.sql|token=unset|stdin=/dev/null|creds=none"
 [ "$(cat "$GEN_LOG")" = "$want" ] && ok || bad "J5g the generator calls: $(cat "$GEN_LOG")"
 [ "$(jobs_x)" = 1 ] && ok || bad "J5g $(jobs_x) schema calls for harness-jobs, want 1"
 

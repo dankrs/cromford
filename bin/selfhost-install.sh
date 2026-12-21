@@ -62,7 +62,7 @@
 # failed), the d1, kv and r2 rows first and then the other rows, then
 #   SUMMARY resources=<n> created=<n> deployed=<n> exists=<n> recorded=<n> skipped=<n> pending=<n> failed=<n> live_calls=<n> writes=<n>
 # and, when the plan has SETTING rows, one stderr line that names their writers.
-# Exit: 0 done, 1 settings refused, 2 usage, 3 catalog malformed, 4 apply preflight refused, 5 a provider call failed.
+# Exit: 0 done, 1 settings refused, 2 usage, 3 catalog malformed, 4 apply preflight refused, 5 a provider call failed, a ledger write failed or a local step of a worker row failed.
 set -uo pipefail
 shopt -u patsub_replacement 2>/dev/null || true   # a `&` in a value stays a `&`
 
@@ -376,10 +376,15 @@ worker_facts() {  # worker_facts <name> — W_DIR, W_D1, W_KV, W_TREE; rc 1 for 
 }
 # local_run <timeout_s> <dir> <command...> — a local step of a tree worker.
 # CF_OUT is the combined output; the exit code is the command's. The token is
-# not in its environment and stdin is /dev/null. It does not count a call.
+# not in its environment, and neither are 8 other API and Access credential
+# variables that wrangler 4.176.0 reads (the unset list below), because `npm ci`
+# runs the install scripts of its packages. stdin is /dev/null. It does not
+# count a call.
 local_run() {
   local t="$1" dir="$2"; shift 2
-  CF_OUT=$(cd "$dir" && unset CLOUDFLARE_API_TOKEN && timeout "$t" "$@" </dev/null 2>&1)
+  CF_OUT=$(cd "$dir" && unset CLOUDFLARE_API_TOKEN CF_API_TOKEN CLOUDFLARE_API_KEY CF_API_KEY \
+    CLOUDFLARE_EMAIL CF_EMAIL CLOUDFLARE_ACCESS_CLIENT_ID CLOUDFLARE_ACCESS_CLIENT_SECRET \
+    WRANGLER_CF_AUTHORIZATION_TOKEN && timeout "$t" "$@" </dev/null 2>&1)
 }
 # tree_compose <tree> — build the 4 generated inputs of the jobs worker with
 # the operator's own generators, each output path inside <tree>. An output
