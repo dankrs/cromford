@@ -128,7 +128,9 @@ grep -qxE "SUMMARY resources=$nres created=4 deployed=2 exists=0 recorded=0 skip
 grep -q '"database_id": "d1-fixture-2"' "$STUB_CLOUD/worker/harness-locks.jsonc" 2>/dev/null && ok || bad "W2 the locks config does not hold the ledger's database id"
 grep -q '"id": "kv-fixture-1"' "$STUB_CLOUD/worker/harness-watchdog.jsonc" 2>/dev/null && ok || bad "W2 the watchdog config does not hold the ledger's namespace id"
 grep -q "\"account_id\": \"$ACCT\"" "$STUB_CLOUD/worker/harness-watchdog.jsonc" 2>/dev/null && ok || bad "W2 the watchdog config does not hold the operator's account id"
-if ls "$STUB_CLOUD"/worker/*.jsonc >/dev/null 2>&1 && ! grep -hvE '^[[:space:]]*//' "$STUB_CLOUD"/worker/*.jsonc | grep -qE '"(account_id|database_id|id)": "0{8}'; then ok; else bad "W2 a deployed config holds a placeholder id, or no config was deployed"; fi
+seen=$(cat "$STUB_CLOUD"/worker/*.jsonc 2>/dev/null | grep -vE '^[[:space:]]*//')
+[ -n "$seen" ] && ok || bad "W2 no config was deployed"
+grep -qE '"(account_id|database_id|id)": "0{8}' <<< "$seen" && bad "W2 a deployed config holds a placeholder id" || ok
 [ "$(grep -c 'CREATE TABLE IF NOT EXISTS' "$STUB_CLOUD/sql/harness-locks.sql" 2>/dev/null)" = 3 ] && ok || bad "W2 the locks schema did not reach d1 execute with its 3 tables"
 [ "$(grep -c 'CREATE INDEX IF NOT EXISTS' "$STUB_CLOUD/sql/harness-locks.sql" 2>/dev/null)" = 3 ] && ok || bad "W2 the locks schema did not reach d1 execute with its 3 indexes"
 
