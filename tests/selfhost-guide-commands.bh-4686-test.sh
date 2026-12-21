@@ -218,7 +218,7 @@ trig 'SELFHOST_CF_ACCOUNT_ID is not 32 hex characters' 1 --config "$T/c2.conf" -
 trig 'GH_TOKEN looks like a secret; secrets never go in this file' 1 --config "$T/c3.conf" --dry-run
 sed 's|^FLY_ORG=.*|FLY_ORG=|' "$T/c.conf" > "$T/c4.conf"
 trig 'FLY_ORG is blank and the hub or the pool is on Fly' 1 --config "$T/c4.conf" --dry-run
-trig '--apply is not built yet' 2 --config "$T/c.conf" --apply
+trig '--apply needs --state <dir>' 2 --config "$T/c.conf" --apply
 trig '--config <file> is required' 2 --dry-run
 [ ! -s "$T/calls.log" ] && ok || bad "L7 a network tool was called: $(cat "$T/calls.log")"
 

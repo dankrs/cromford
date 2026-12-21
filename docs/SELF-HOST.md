@@ -296,6 +296,7 @@ varies. Cause: a key ending in `TOKEN`, `SECRET`, `API_KEY`, `PASSWORD` or
 `SELFHOST_HUB=fly` or `SELFHOST_POOL=fly` with no Fly org. Fix: set `FLY_ORG`,
 or switch to `SELFHOST_HUB=vm` and `SELFHOST_POOL=local` if you're not using Fly.
 
-**`--apply is not built yet`, or `--config <file> is required`.** Both exit 2.
-Cause: `--apply` was passed (it isn't built, see section 5), or `--config` was
-left off. Fix: run the exact command from section 4.
+**`--apply needs --state <dir>`, or `--config <file> is required`.** Both exit 2.
+Cause: `--apply` was passed with no `--state`, or `--config` was left off. Fix:
+add `--state <state-dir>` (see section 5), or run the exact command from
+section 4.

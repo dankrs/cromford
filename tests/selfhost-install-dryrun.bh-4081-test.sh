@@ -18,7 +18,7 @@
 #   C9     negatives (secret key, injection, unknown/duplicate key, bad slugs)
 #   C10    the ledger marks `recorded`; two runs are byte-identical
 #   C11    caps                             C12 none of our deployment literals
-#   C13    --apply refuses, nothing created C14 a malformed catalog is rc 3
+#   C13    --apply with no --state refuses  C14 a malformed catalog is rc 3
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-install-dryrun.bh-4081-test.sh
 set -uo pipefail
@@ -288,10 +288,10 @@ for line in sys.stdin:
 ' "$FAMS")
 [ -z "$leaks" ] && ok || bad "C12 our deployment literals leaked into the plan: $leaks"
 
-# ── C13: --apply refuses, nothing created ────────────────────────────────────
+# ── C13: --apply with no --state refuses, nothing created ────────────────────
 run --config "$T/full.conf" --apply
 [ "$RC" = 2 ] && ok || bad "C13 --apply: rc=$RC, want 2"
-grep -qF 'selfhost-install: --apply is not built yet (BH-4081 slice C0 ships the dry-run); nothing was created' <<< "$ERR" && ok || bad "C13 --apply line: $ERR"
+grep -qF 'selfhost-install: --apply needs --state <dir>; nothing was created' <<< "$ERR" && ok || bad "C13 --apply line: $ERR"
 [ -z "$OUT" ] && ok || bad "C13 --apply printed a plan"
 calls_clean C13
 

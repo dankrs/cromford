@@ -2,21 +2,29 @@
 # bin/selfhost-install.sh — BH-4081: the one command that plans a self-hosted
 # harness in the operator's OWN accounts (Cloudflare workers + D1 + console, a
 # hub and build pool on Fly or a VM, GitHub App or PAT, model auth, optional
-# Telegram/Slack). This build ships the dry-run only: it reads the settings,
-# validates them, and prints the plan. It makes no network call and writes
-# nothing. --apply is refused (rc 2); it is not built yet. Until it is, the
-# SETTING rows are written by bin/load-project.sh --claude-auth/--runner-lock
-# and by the console screen Settings > hub > PROJECT ACCOUNTS.
+# Telegram/Slack). The dry-run reads the settings, validates them, and prints
+# the plan. It makes no network call and writes nothing. --apply (slice C1a)
+# creates the Cloudflare storage rows only: the two D1 databases, the watchdog
+# KV namespace and the R2 bucket. Every other row prints `pending(<slice>)` and
+# is still built by hand. The SETTING rows are written by bin/load-project.sh
+# --claude-auth/--runner-lock and by the console screen Settings > hub >
+# PROJECT ACCOUNTS.
 #
 # Usage:
 #   bin/selfhost-install.sh --config <file> [--dry-run] [--state <dir>]
+#   bin/selfhost-install.sh --config <file> --apply --state <dir>
 #     --config   the install settings (copy env-templates/selfhost.conf.example)
-#     --dry-run  print the plan (the default, and the only mode built)
+#     --dry-run  print the plan (the default)
 #     --state    the install's state dir; a resource already in its ledger.tsv
 #                (provider<TAB>kind<TAB>name<TAB>id<TAB>created_at) is planned
-#                as `recorded` instead of `create`. Read, never written.
-#     --apply    refused with rc 2; its second stderr line names the
-#                current writers of the SETTING rows
+#                as `recorded` instead of `create`. The dry-run never writes it.
+#     --apply    for each Cloudflare d1, kv and r2 row that is not in the
+#                ledger: look it up, create it when it is absent, and append
+#                one ledger line when the provider confirms. Needs --state
+#                (made when absent), npx and timeout. Every call goes through
+#                bin/lib/wrangler-run.sh. The token is read from the
+#                environment variable CLOUDFLARE_API_TOKEN only and is never
+#                printed. The same command continues a run that failed.
 #
 # The resource list is catalog/selfhost/resources.tsv (SELFHOST_CATALOG
 # overrides the path). The settings file is read as data, never sourced: an
@@ -39,29 +47,35 @@
 #                              api-key adds ANTHROPIC_API_KEY_<PROJECT> per
 #                              project, a Fly secret, never a conf value
 #   SUMMARY resources=<n> create=<n> recorded=<n> skipped=<n> live_calls=0 writes=0
-# Exit: 0 plan printed, 1 settings refused, 2 usage or --apply, 3 catalog malformed.
+# Output of --apply: one RESOURCE line per row with the action that happened
+# (created, exists, recorded, skip(<term>), pending(<slice>), failed), then
+#   SUMMARY resources=<n> created=<n> exists=<n> recorded=<n> skipped=<n> pending=<n> failed=<n> live_calls=<n> writes=<n>
+# and, when the plan has SETTING rows, one stderr line that names their writers.
+# Exit: 0 done, 1 settings refused, 2 usage, 3 catalog malformed, 4 apply preflight refused, 5 a provider call failed.
 set -uo pipefail
 shopt -u patsub_replacement 2>/dev/null || true   # a `&` in a value stays a `&`
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CATALOG="${SELFHOST_CATALOG:-$ROOT/catalog/selfhost/resources.tsv}"
-CONFIG=""; STATE=""
+CONFIG=""; STATE=""; MODE=dry-run; SAW_DRY=""
 
-usage() { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; }
 die_usage() { echo "selfhost-install: $1" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --config)  [ $# -ge 2 ] || die_usage "--config needs a file"; CONFIG="$2"; shift 2 ;;
     --state)   [ $# -ge 2 ] || die_usage "--state needs a dir"; STATE="$2"; shift 2 ;;
-    --dry-run) shift ;;
-    --apply)   echo "selfhost-install: --apply is not built yet (BH-4081 slice C0 ships the dry-run); nothing was created" >&2
-               echo "selfhost-install: until --apply exists, write each SETTING row with bin/load-project.sh --claude-auth <mode> [--runner-lock claude] [--fly-app <app>], or on the console Settings > hub > PROJECT ACCOUNTS (cost_ceiling.<project>)" >&2
-               exit 2 ;;
+    --dry-run) SAW_DRY=1; shift ;;
+    --apply)   MODE=apply; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die_usage "unknown arg $1" ;;
   esac
 done
+if [ "$MODE" = apply ]; then
+  [ -z "$SAW_DRY" ] || die_usage "--apply and --dry-run cannot be used together; nothing was created"
+  [ -n "$STATE" ] || die_usage "--apply needs --state <dir>; nothing was created"
+fi
 [ -n "$CONFIG" ] || die_usage "--config <file> is required (see --help)"
 
 # ── the catalog ──────────────────────────────────────────────────────────────
@@ -230,7 +244,108 @@ expand() {  # expand <template> <project>: each ${X} once, left to right
   printf '%s' "$out"
 }
 
-N_RES=0; N_CREATE=0; N_REC=0; N_SKIP=0
+in_ledger() {  # in_ledger <provider> <kind> <name>
+  case "$LEDGER" in *$'\n'"$1"$'\t'"$2"$'\t'"$3"$'\n'*) return 0 ;; esac
+  return 1
+}
+
+# ── apply (BH-4081 slice C1a): the Cloudflare storage rows ───────────────────
+# Each row: look it up, create it when absent, read its id from a second
+# lookup, then append the ledger line. The ledger line is written only after
+# the provider confirmed, and no line is ever rewritten or removed.
+slice_of() {  # slice_of <provider> <kind> — `apply`, or the slice that will create the row
+  case "$1 $2" in
+    "cloudflare d1"|"cloudflare kv"|"cloudflare r2") echo apply ;;
+    "cloudflare worker")        echo C1b ;;
+    "cloudflare pages")         echo C1c ;;
+    fly\ *|vm\ *)               echo C2 ;;
+    github\ *|model\ *|chat\ *) echo C3 ;;
+    *)                          echo later ;;
+  esac
+}
+N_CALLS=0; N_WRITES=0; CF_OUT=""; CF_ID=""; CF_RC=0; ACT=""; FAIL_STEP=""; FAIL_RC=0; NOW=""
+# cf_call <wrangler args...> — CF_OUT is the output; the exit code is wrangler's.
+# The state dir is the working directory, so wrangler finds no project config
+# and cannot patch a checked-in wrangler.jsonc. stdin is /dev/null, so it
+# cannot prompt.
+cf_call() {
+  local rc
+  CF_OUT=$(cd "$STATE" && CLOUDFLARE_ACCOUNT_ID="$acct" WRANGLER_SEND_METRICS=false wrangler_run 120 "$@" </dev/null)
+  rc=$?
+  N_CALLS=$((N_CALLS+1))
+  return "$rc"
+}
+list_id() {  # list_id <id key> <name key> <wanted name>: stdin is wrangler's JSON list
+  awk -v ik="\"$1\":" -v nk="\"$2\":" -v want="$3" '
+    function val(s) { sub(/^[^:]*:[[:space:]]*"/, "", s); sub(/",?[[:space:]]*$/, "", s); return s }
+    $1 == ik { id = val($0) }
+    $1 == nk { nm = val($0) }
+    /^[[:space:]]*}/ { if (nm == want && id != "") { print id; exit } id = ""; nm = "" }'
+}
+cf_lookup() {  # cf_lookup <kind> <name> — CF_ID; 0 found, 1 absent, 2 the call failed (CF_RC)
+  CF_ID=""; CF_RC=0
+  case "$1" in
+    d1) cf_call d1 list --json || { CF_RC=$?; return 2; }
+        CF_ID=$(list_id uuid name "$2" <<< "$CF_OUT") ;;
+    kv) cf_call kv namespace list || { CF_RC=$?; return 2; }
+        CF_ID=$(list_id id title "$2" <<< "$CF_OUT") ;;
+    r2) cf_call r2 bucket list || { CF_RC=$?; return 2; }
+        CF_ID=$(awk -v want="$2" '$1 == "name:" && $2 == want { print want; exit }' <<< "$CF_OUT") ;;
+  esac
+  [ -n "$CF_ID" ]
+}
+cf_create() {  # cf_create <kind> <name>
+  case "$1" in
+    d1) cf_call d1 create "$2" ;;
+    kv) cf_call kv namespace create "$2" ;;
+    r2) cf_call r2 bucket create "$2" ;;
+  esac
+}
+ledger_add() {  # ledger_add <provider> <kind> <name> <id>
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$NOW" >> "$STATE/ledger.tsv" && N_WRITES=$((N_WRITES+1))
+}
+apply_row() {  # apply_row <row index> <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
+  local prov="${R_PROV[$1]}" kind="${R_KIND[$1]}" name="$2" rc
+  ACT=failed
+  cf_lookup "$kind" "$name"; rc=$?
+  if [ "$rc" = 2 ]; then FAIL_STEP=lookup; FAIL_RC=$CF_RC; return; fi
+  if [ "$rc" = 0 ]; then ledger_add "$prov" "$kind" "$name" "$CF_ID"; ACT=exists; return; fi
+  cf_create "$kind" "$name" || { FAIL_RC=$?; FAIL_STEP=create; return; }
+  if [ "$kind" = r2 ]; then CF_ID="$name"   # a bucket's id is its name
+  elif ! cf_lookup "$kind" "$name"; then FAIL_STEP="id lookup"; FAIL_RC=$CF_RC; return; fi
+  ledger_add "$prov" "$kind" "$name" "$CF_ID"; ACT=created
+}
+
+# The preflight ends before the first RESOURCE line prints. It runs only when a
+# row needs a provider call, so a rerun over a full ledger needs no token.
+if [ "$MODE" = apply ]; then
+  need=0
+  for i in "${!R_ID[@]}"; do
+    [ "$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}")" = apply ] || continue
+    [ -z "$(false_term "${R_WHEN[$i]}")" ] || continue
+    if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
+    for p in ${targets[@]+"${targets[@]}"}; do
+      in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$(expand "${R_NAME[$i]}" "$p")" || need=1
+    done
+  done
+  if [ "$need" = 1 ]; then
+    PRE=()
+    [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || PRE+=("CLOUDFLARE_API_TOKEN is not set in the environment")
+    command -v npx >/dev/null 2>&1 || PRE+=("npx is not on PATH (wrangler runs through it)")
+    command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
+    if [ "${#PRE[@]}" -gt 0 ]; then
+      echo "selfhost-install: --apply refused, nothing was created:" >&2
+      printf '  %s\n' ${PRE[@]+"${PRE[@]}"} >&2
+      exit 4
+    fi
+    # shellcheck source=bin/lib/wrangler-run.sh
+    . "$ROOT/bin/lib/wrangler-run.sh" || { echo "selfhost-install: cannot load bin/lib/wrangler-run.sh; nothing was created" >&2; exit 4; }
+    mkdir -p "$STATE" || { echo "selfhost-install: cannot make $STATE; nothing was created" >&2; exit 4; }
+    NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  fi
+fi
+
+N_RES=0; N_CREATE=0; N_REC=0; N_SKIP=0; N_CREATED=0; N_EXISTS=0; N_PEND=0; N_FAIL=0
 SEC_ORDER=(); SEC_IDS=()   # SEC_IDS[j] is the id list of SEC_ORDER[j]
 for i in "${!R_ID[@]}"; do
   ft="$(false_term "${R_WHEN[$i]}")"
@@ -238,10 +353,26 @@ for i in "${!R_ID[@]}"; do
   for p in ${targets[@]+"${targets[@]}"}; do
     name="$(expand "${R_NAME[$i]}" "$p")"
     if [ -n "$ft" ]; then act="skip($ft)"; N_SKIP=$((N_SKIP+1))
-    elif case "$LEDGER" in *$'\n'"${R_PROV[$i]}"$'\t'"${R_KIND[$i]}"$'\t'"$name"$'\n'*) true ;; *) false ;; esac; then act=recorded; N_REC=$((N_REC+1))
-    else act=create; N_CREATE=$((N_CREATE+1)); fi
+    elif in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name"; then act=recorded; N_REC=$((N_REC+1))
+    elif [ "$MODE" = dry-run ]; then act=create; N_CREATE=$((N_CREATE+1))
+    else
+      sl="$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}")"
+      if [ "$sl" != apply ]; then act="pending($sl)"; N_PEND=$((N_PEND+1))
+      else
+        apply_row "$i" "$name"; act="$ACT"
+        case "$act" in
+          created) N_CREATED=$((N_CREATED+1)) ;;
+          exists)  N_EXISTS=$((N_EXISTS+1)) ;;
+          *)       N_FAIL=$((N_FAIL+1)) ;;
+        esac
+      fi
+    fi
     N_RES=$((N_RES+1))
     echo "RESOURCE ${R_PROV[$i]} ${R_KIND[$i]} $name $act from=${R_FROM[$i]}"
+    if [ "$act" = failed ]; then
+      echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; fix the cause and run the same command again" >&2
+      exit 5
+    fi
   done
   [ -z "$ft" ] || continue
   [ "${R_SECRETS[$i]}" = - ] && continue
@@ -253,6 +384,16 @@ for i in "${!R_ID[@]}"; do
     else SEC_IDS[$j]="${SEC_IDS[$j]},${R_ID[$i]}"; fi
   done
 done
+
+# Apply prints what happened and stops here: the ENV, CAP, SETTING and SECRET
+# lines are plan output, and apply does not act on them yet.
+if [ "$MODE" = apply ]; then
+  echo "SUMMARY resources=$N_RES created=$N_CREATED exists=$N_EXISTS recorded=$N_REC skipped=$N_SKIP pending=$N_PEND failed=$N_FAIL live_calls=$N_CALLS writes=$N_WRITES"
+  if [ "$(get SELFHOST_MODEL_AUTH)" = api-key ] || [ "$lock" = claude ]; then
+    echo "selfhost-install: --apply does not write SETTING rows yet; write each SETTING row with bin/load-project.sh --claude-auth <mode> [--runner-lock claude] [--fly-app <app>], or on the console Settings > hub > PROJECT ACCOUNTS (cost_ceiling.<project>)" >&2
+  fi
+  exit 0
+fi
 
 # env/global.env lines (the BH-4080 deployment knobs and the resource names).
 # The merge and bot identities follow the operator's, so no default of another
