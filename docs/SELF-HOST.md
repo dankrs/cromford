@@ -267,21 +267,29 @@ fails, fix the cause and run the same command again. It continues from the
 failed row. When the `harness-jobs` row runs again, it sends the whole schema
 again. Every statement of the schema can run again. A worker that the ledger
 lists is not deployed again, so a later change to its source needs a deploy
-by hand. If you ran apply with an older version of the installer, the same
-command now deploys only `harness-jobs`.
+by hand. If you ran apply with an older version of the installer, run the same
+command again: the rows in your ledger print `recorded`, and apply builds the
+rest. When the older run finished all its rows, that is only `harness-jobs`.
 
-Apply sets no worker secret. `harness-jobs` refuses every request until
-`HARNESS_SECRET` is set. Until you set the others, the locks worker accepts no
-token, and the watchdog's timer does nothing for a box that never pinged. Set
-each secret by hand from your clone, with the same `CLOUDFLARE_API_TOKEN` in
-the environment and `CLOUDFLARE_ACCOUNT_ID` set to your account id:
+Apply sets no worker secret. Until `HARNESS_SECRET` is set, every route of
+`harness-jobs` behind its shared bearer answers 401. The one exception is a
+GET with the QA read token, and apply does not set that token either. The
+webhook, CI and board routes of `harness-jobs` check their own credentials,
+not this bearer. Until you
+set the other secrets, the locks worker accepts no token, and the watchdog's
+timer does nothing for a box that never pinged. Set each secret by hand from
+the root of your clone, with the same `CLOUDFLARE_API_TOKEN` in the
+environment and `CLOUDFLARE_ACCOUNT_ID` set to your account id. The root has
+no wrangler config, so the command names the worker with `--name`:
 
 ```text
 npx wrangler secret put <NAME> --name <worker>
 ```
 
-In a terminal, wrangler asks for the value. With no terminal, it reads the
-value from stdin.
+This form was read from the wrangler 4.176.0 source. It was not run in this
+version of the installer, and `npx` does not pin the wrangler version. For
+another version, check `wrangler secret put --help`. In a terminal, wrangler
+asks for the value. With no terminal, it reads the value from stdin.
 `HARNESS_SECRET` goes on `harness-jobs` and on `harness-watchdog`.
 `harness-locks` reads `ADMIN_TOKEN` and `HARNESS_TOKENS`. The `SECRET` lines
 of your dry-run plan name every other secret and the rows that need it.
@@ -294,7 +302,9 @@ Limits that you meet after apply:
   Either a later version of the installer does this, or a commit in your
   fork puts your ids in the configs.
 - Apply sets no `HARNESS_SHA` and no `HARNESS_SELF_APPS` on `harness-jobs`.
-  The hub's first deploy sets both.
+  A deploy by the hub sets `HARNESS_SHA`, and sets `HARNESS_SELF_APPS` only
+  when the fleet's GitHub App list is not empty. So the hub sets them only
+  after the redeploy limit above is solved.
 - The `harness-jobs` row was not yet run against a real account.
 
 Apply does not write the `ENV`, `CAP` or `SETTING` lines of your plan yet.

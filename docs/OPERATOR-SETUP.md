@@ -255,7 +255,8 @@ git check-ignore -v env/global.env     # must print a match
 The coordination plane. Skip to [step 4](#step-4-the-registry) if you are on
 Path A — you will be given `CONSOLE_URL`, `JOBS_URL` and `HARNESS_SECRET`.
 
-`bin/selfhost-install.sh --apply` does this step for you, except the secret; see [SELF-HOST.md section 5](SELF-HOST.md#5-install).
+`bin/selfhost-install.sh --apply` creates the database under the name `harness-jobs`, sends the schema and deploys the worker, all with your ids.
+The secret and the `JOBS_URL` export below stay by hand, and the jobs row is not yet proven by a real run; see [SELF-HOST.md section 5](SELF-HOST.md#5-install).
 
 ```bash
 cd /root/harness-checkout/worker/jobs

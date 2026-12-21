@@ -76,7 +76,9 @@ Choices of the builder, not of the operator:
 - `catalog` and `agent-core` are copied whole, so a new tracked catalog import
   needs no installer change.
 - No `--ignore-scripts` for `npm ci`, as in the hub's command.
-- The older suites drop the jobs row through `SELFHOST_CATALOG`.
+- The older suites drop the jobs row: the C1a suite through the
+  `SELFHOST_CATALOG` override, the workers suite in the catalog copy of its
+  scratch tree.
 - The archive database, `HARNESS_SHA`, `HARNESS_SELF_APPS` and the secrets
   stay out of this slice.
 - The jobs row refuses a machine with no GNU `find` in the preflight. A change
@@ -98,9 +100,17 @@ Choices of the builder, not of the operator:
 - The hub cannot redeploy the workers yet. `bin/harness-sync.sh` deploys the
   tracked configs, which hold placeholder ids. The ids must be the operator's
   before the first sync of a box.
-- `harness-jobs` refuses every request until `HARNESS_SECRET` is set. Apply
-  sets no secret.
-- No `HARNESS_SHA` and no `HARNESS_SELF_APPS` until the hub's first deploy.
+- Apply sets no secret. Until `HARNESS_SECRET` is set, every route of
+  `harness-jobs` behind the shared bearer answers 401
+  (`worker/jobs/src/index.js`, the `bearerOk` line). The routes of
+  `OPEN_ROUTES` (webhooks, CI durations and test tiers, the suite ledger, the
+  board receiver and the hosted board) run before that check and check their
+  own credentials. A GET with `QA_READ_TOKEN` also passes; apply does not set
+  that token.
+- Apply sets no `HARNESS_SHA` and no `HARNESS_SELF_APPS`. A deploy by
+  `bin/harness-sync.sh` sets `HARNESS_SHA`, and sets `HARNESS_SELF_APPS` only
+  when the fleet's App list is not empty. The hub makes that deploy only after
+  the redeploy limit above is solved.
 - A rerun of the jobs row sends the whole schema again. There is no progress
   file.
 - Apply needs the npm registry. With no network path to it, the row fails at
