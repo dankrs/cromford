@@ -46,11 +46,15 @@ for s in bin/selfhost-install.sh bin/lanes-build.sh bin/llm-sites-build.sh bin/c
 done
 mkdir -p "$TREE/env-templates" "$TREE/worker"
 cp -R "$REPO/catalog" "$TREE/catalog"
-# tests/lib/scratch.sh composes catalog/context-budgets.json in the repo, and a
-# work tree can hold the other renders. The scratch tree starts with none.
+# tests/lib/scratch.sh composes catalog/context-budgets.json in the repo,
+# tests/lib/jobs-schema.sh composes worker/jobs/schema.sql there, npm makes
+# worker/jobs/node_modules, and a work tree can hold the other renders. The
+# scratch tree starts with none of them.
 rm -f "$TREE/catalog/lanes.json" "$TREE/catalog/llm-sites.json" "$TREE/catalog/context-budgets.json"
 cp -R "$REPO/agent-core" "$TREE/agent-core"
 cp -R "$REPO/worker/jobs" "$TREE/worker/jobs"
+rm -f "$TREE/worker/jobs/schema.sql"
+scratch_rm "$TREE/worker/jobs/node_modules" || exit 1
 cp -R "$REPO/worker/watchdog" "$TREE/worker/watchdog"
 cp -R "$REPO/locks-worker" "$TREE/locks-worker"
 cp "$REPO/env-templates/selfhost.conf.example" "$TREE/env-templates/"
