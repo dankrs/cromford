@@ -272,11 +272,12 @@ command again: the rows in your ledger print `recorded`, and apply builds the
 rest. When the older run finished all its rows, that is only `harness-jobs`.
 
 Apply sets no worker secret. Until `HARNESS_SECRET` is set, every route of
-`harness-jobs` behind its shared bearer answers 401. A set of routes runs
-before that bearer check, and each of their handlers makes its own check. One
-of them, the health route of the hosted board, takes no credential. The worker
-also accepts a QA read token. Apply does not set that token, so on a fresh
-install that path is closed. Until you set the other secrets, the locks
+`harness-jobs` behind its shared bearer answers 401. Some routes run before
+that bearer check: the webhooks, the CI routes, the suite ledger and the board
+routes. The bearer check does not guard them. Most of their handlers make a
+check of their own. The health route of the hosted board takes no credential.
+The worker also accepts a QA read token. Apply does not set that token, so on
+a fresh install that path is closed. Until you set the other secrets, the locks
 worker accepts no token, and the watchdog's timer does nothing for a box that
 never pinged. Set each secret by hand from
 the root of your clone, with the same `CLOUDFLARE_API_TOKEN` in the

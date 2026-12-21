@@ -103,11 +103,12 @@ Choices of the builder, not of the operator:
 - Apply sets no secret. Until `HARNESS_SECRET` is set, every route of
   `harness-jobs` behind the shared bearer answers 401
   (`worker/jobs/src/index.js`, the `bearerOk` line). The routes of
-  `OPEN_ROUTES` run before that check, and each handler makes its own check.
+  `OPEN_ROUTES` run before that check. The bearer check does not guard them.
+  Most of their handlers make a check of their own.
   `GET /api/hosted-board/<project>/health` takes no credential. The CI
-  duration and test-tier routes also accept `HARNESS_SECRET`. A request with
-  `QA_READ_TOKEN` is dispatched by `lib/qa-read.js`; apply does not set that
-  token, so on a fresh install that path is closed.
+  duration and test-tier routes also accept `HARNESS_SECRET`. The worker also
+  accepts a QA read token (`lib/qa-read.js`). Apply does not set that token.
+  On a fresh install that path is closed.
 - Apply sets no `HARNESS_SHA` and no `HARNESS_SELF_APPS`. A deploy by
   `bin/harness-sync.sh` sets `HARNESS_SHA`, and sets `HARNESS_SELF_APPS` only
   when the fleet's App list is not empty. The hub makes that deploy only after
