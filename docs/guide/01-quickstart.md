@@ -32,7 +32,7 @@ lists them. The rest is optional:
 ## Steps
 
 The installer plans your install, but its `--apply` step creates the
-Cloudflare storage and 2 of the 3 workers. So you check your settings with the
+Cloudflare storage and the 3 workers. So you check your settings with the
 dry-run, then you create the other resources by hand.
 
 **1. Clone the repo.** Every command below runs from inside the `cromford`

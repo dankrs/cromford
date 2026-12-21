@@ -29,6 +29,7 @@
 #   J9  stale generated files and node_modules in the tree do not reach the deploy
 #   J10 spaces in the tree, state and temp paths; an exported account id of another project
 #   J11 the jobs database is not in the ledger: the row stops at ids, before a generator or npm
+#   DOC the operator guide names the jobs row, its needs, the secrets and the hub's limit
 #
 # J7 to J11 use SMALL, a copy of the tree with 3 lanes, so the real generators
 # are fast, or FAKE, a copy of SMALL whose 4 generators are a recorder.
@@ -416,6 +417,18 @@ grep -qF 'cloudflare worker harness-jobs: ids failed (rc 1); 3 row(s)' <<< "$ERR
 grep -qxF '  needs cloudflare d1 harness-jobs, which is not in the ledger' <<< "$ERR" && ok || bad "J11 no detail line: $ERR"
 [ ! -s "$NPM_LOG" ] && ok || bad "J11 npm ran"
 [ "$(deploys)" = 0 ] && ok || bad "J11 $(deploys) deploys"
+
+# ── DOC: what the operator guide says ────────────────────────────────────────
+G="$REPO/docs/SELF-HOST.md"
+grep -qF 'harness-jobs' "$G" && ok || bad "DOC the guide does not name the harness-jobs worker"
+grep -qF '`npm`' "$G" && grep -qF '`jq`' "$G" && ok || bad "DOC the guide does not name npm and jq as needs of the jobs row"
+grep -qF 'GNU `find`' "$G" && grep -qF 'WSL2' "$G" && ok || bad "DOC the guide does not say the jobs row needs GNU find, on Linux or WSL2"
+grep -qF 'wrangler secret put' "$G" && grep -qF 'HARNESS_SECRET' "$G" && ok || bad "DOC the guide does not give the secret command and HARNESS_SECRET"
+grep -qF 'harness-sync.sh' "$G" && ok || bad "DOC the guide does not name the hub's redeploy limit"
+stale=$(grep -nE -- 'pending\(C1b2\)|2 of the 3 workers|deploys 2 workers' "$G" "$REPO/docs/quickstart.md" \
+  "$REPO/docs/guide/01-quickstart.md" "$REPO/README.md" "$REPO/env-templates/selfhost.conf.example" \
+  "$REPO/catalog/selfhost/resources.tsv" "$REPO/bin/selfhost-install.sh")
+[ -z "$stale" ] && ok || bad "DOC stale text about what apply builds: $stale"
 
 [ ! -s "$T/forbidden.log" ] && ok || bad "a tool other than npx and npm was called: $(cat "$T/forbidden.log")"
 echo "selfhost-install-apply-jobs.bh-4081: $PASS passed, $FAIL failed"

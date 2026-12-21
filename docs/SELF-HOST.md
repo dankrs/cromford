@@ -14,10 +14,10 @@ them, and prints every resource, env line, spend cap and secret name the
 install needs. The dry-run makes no network call and writes nothing.
 
 The step that creates resources (`--apply`) is built for the Cloudflare
-storage and 2 of the 3 workers: the 2 D1 databases, the watchdog KV namespace,
-the R2 bucket, and the `harness-locks` and `harness-watchdog` workers. It does
-not create the `harness-jobs` worker, the console, the hub, the build pool, or
-the GitHub, model and chat connections yet.
+storage and the 3 workers: the 2 D1 databases, the watchdog KV namespace,
+the R2 bucket, and the `harness-jobs`, `harness-locks` and `harness-watchdog`
+workers. It does not create the console, the hub, the build pool, or the
+GitHub, model and chat connections yet. It sets no worker secret.
 
 So the dry-run is how you prove your settings are complete. Creating the
 other resources is still done by hand, and
@@ -181,8 +181,8 @@ is malformed.
 
 ## 5. Install
 
-`--apply` creates the Cloudflare storage rows of your plan and deploys 2 of
-the 3 workers. Every other row is still built by hand from your dry-run plan,
+`--apply` creates the Cloudflare storage rows of your plan and deploys the 3
+workers. Every other row is still built by hand from your dry-run plan,
 following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md). The plan gives you the
 exact names, env lines and secret names to use.
 
@@ -193,10 +193,14 @@ The token needs 4 account permissions: `D1 Edit`, `Workers KV Storage Edit`,
 environment and never prints it. The machine needs `npx` (Node.js) and GNU
 `timeout`. R2 must be turned on for your account.
 
-The first 3 permissions are proven: a real run created the storage with them.
-The 4th one, `Workers Scripts Edit`, is not yet proven by a real run of this
-installer. Cloudflare's docs name it as the permission that deploys a Worker.
-If a deploy fails on the token, see section 11.
+The `harness-jobs` row also needs `npm`, `jq` and GNU `find`, and it needs a
+network path to the npm registry. So run apply on Linux or WSL2. A machine
+with no GNU `find`, such as a stock macOS, gets a refusal before the first
+call.
+
+A real run created the storage with the first 3 permissions. A real run on
+2026-12-21 deployed `harness-locks` and `harness-watchdog` with all 4. The
+`harness-jobs` row is not yet proven by a real run. If a deploy fails on the token, see section 11.
 
 Your account needs a registered workers.dev subdomain before the first apply.
 Register it in the Cloudflare dashboard, under Workers and Pages. With no
@@ -208,12 +212,35 @@ bin/selfhost-install.sh --config selfhost.conf --apply --state <state-dir>
 
 Apply works in 2 steps. First it creates the storage: the D1 databases
 `harness-jobs` and `harness-locks`, the KV namespace `harness-watchdog` and
-your R2 backup bucket. Then it deploys the workers `harness-locks` and
-`harness-watchdog`. For each worker it copies the worker's folder, as it is on
-your disk, to a temp folder. It writes your account id and the ids from the
-ledger into the copy's `wrangler.jsonc`. It sends the worker's `schema.sql` to
-its D1 database when the worker has one. Then it deploys from the copy. It
-changes no tracked file, and it deletes the temp folder when it ends.
+your R2 backup bucket. Then it deploys the workers `harness-jobs`,
+`harness-locks` and `harness-watchdog`, in that order. For each worker it
+copies the worker's folder, as it is on your disk, to a temp folder. It writes
+your account id and the ids from the ledger into the copy's `wrangler.jsonc`.
+It sends the worker's `schema.sql` to its D1 database when the worker has one.
+Then it deploys from the copy. It changes no file of your clone, and it
+deletes the temp folder when it ends.
+
+The `harness-jobs` worker imports files from `agent-core/` and `catalog/`, and
+4 of its inputs are generated files that git does not track. So apply builds
+it in a temp tree with the layout of the repo:
+
+- It copies `worker/jobs`, `agent-core` and `catalog` into the temp tree.
+- It runs the 4 generators of your clone: `bin/lanes-build.sh`,
+  `bin/llm-sites-build.sh`, `bin/context-budgets-build.sh` and
+  `bin/schema-build.sh`. Each one writes its file into the temp tree:
+  `lanes.json`, `llm-sites.json` and `context-budgets.json` in its
+  `catalog/`, and `schema.sql` in its `worker/jobs/`.
+- It runs `npm ci` in the temp copy of `worker/jobs`.
+- It sends the schema to the `harness-jobs` database in chunks, about 34
+  calls today. The number grows with the schema.
+- It deploys the worker.
+
+The generators and `npm ci` get no Cloudflare token in their environment.
+
+A full apply on a clean account makes about 50 calls through `npx` today,
+plus 1 `npm ci`. Building the 4 generated files took about 12 s on a test
+machine. Expect the whole apply to take minutes. Its time on a real account
+is not measured yet.
 
 Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The storage rows
 print first. The action says what happened to the row:
@@ -237,19 +264,45 @@ The id of a worker's line is the worker's name.
 
 A second run with the same command makes 0 calls and needs no token. If a run
 fails, fix the cause and run the same command again. It continues from the
-failed row. A worker that the ledger lists is not deployed again, so a later
-change to its source needs a deploy by hand.
+failed row. When the `harness-jobs` row runs again, it sends the whole schema
+again. Every statement of the schema can run again. A worker that the ledger
+lists is not deployed again, so a later change to its source needs a deploy
+by hand. If you ran apply with an older version of the installer, the same
+command now deploys only `harness-jobs`.
 
-Apply sets no worker secret yet. Until you set them by hand, the locks worker
-accepts no token, and the watchdog's timer does nothing for a box that never
-pinged. Your dry-run plan names the secrets of each worker. The `harness-jobs`
-worker is still deployed by hand. Its row prints `pending(C1b2)`.
+Apply sets no worker secret. `harness-jobs` refuses every request until
+`HARNESS_SECRET` is set. Until you set the others, the locks worker accepts no
+token, and the watchdog's timer does nothing for a box that never pinged. Set
+each secret by hand from your clone, with the same `CLOUDFLARE_API_TOKEN` in
+the environment and `CLOUDFLARE_ACCOUNT_ID` set to your account id:
+
+```text
+npx wrangler secret put <NAME> --name <worker>
+```
+
+In a terminal, wrangler asks for the value. With no terminal, it reads the
+value from stdin.
+`HARNESS_SECRET` goes on `harness-jobs` and on `harness-watchdog`.
+`harness-locks` reads `ADMIN_TOKEN` and `HARNESS_TOKENS`. The `SECRET` lines
+of your dry-run plan name every other secret and the rows that need it.
+
+Limits that you meet after apply:
+
+- The hub cannot redeploy the workers yet. On a box, `bin/harness-sync.sh`
+  deploys the workers from the tracked configs, which hold placeholder ids.
+  The ids in those configs must be yours before the first sync of a box.
+  Either a later version of the installer does this, or a commit in your
+  fork puts your ids in the configs.
+- Apply sets no `HARNESS_SHA` and no `HARNESS_SELF_APPS` on `harness-jobs`.
+  The hub's first deploy sets both.
+- The `harness-jobs` row was not yet run against a real account.
 
 Apply does not write the `ENV`, `CAP` or `SETTING` lines of your plan yet.
 
 Exit codes of `--apply`: 0 means every row that apply builds is done, 4 means it refused
 before any call (no token, no `npx`, no `timeout`, or the state path is a
-file), 5 means a row failed. Codes 1, 2 and 3 mean the same as in section 4.
+file; for the `harness-jobs` row also no `npm`, no `jq`, a generator absent,
+or no GNU `find`), 5 means a row failed. Codes 1, 2 and 3 mean the same as in section 4.
 
 ## 6. Onboard your first repo
 
@@ -334,8 +387,8 @@ bin/selfhost-install.sh --config selfhost.conf --dry-run
 ## 10. Uninstall
 
 The dry-run created nothing, so there's nothing to undo from it. `--apply`
-created the Cloudflare storage rows and the workers `harness-locks` and
-`harness-watchdog`, and `<state-dir>/ledger.tsv` lists each one with its id. For resources you built by hand, the table in section 2 is
+created the Cloudflare storage rows and the workers `harness-jobs`,
+`harness-locks` and `harness-watchdog`, and `<state-dir>/ledger.tsv` lists each one with its id. For resources you built by hand, the table in section 2 is
 the list to delete, filtered by your settings (your dry-run's `RESOURCE` lines
 show exactly which apply to you). Remove them in each provider's dashboard or
 CLI, then delete the secrets under `/etc/harness/env/` on each box. This page
