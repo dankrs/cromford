@@ -31,9 +31,10 @@ lists them. The rest is optional:
 
 ## Steps
 
-The installer plans your install, but its `--apply` step is not built yet.
-Today `--apply` exits 2 and touches nothing. So you check your settings with
-the dry-run, then you create the resources by hand.
+The installer plans your install, but its `--apply` step creates the
+Cloudflare storage only: the D1 databases, the KV namespace and the R2 bucket.
+So you check your settings with the dry-run, then you create the other
+resources by hand.
 
 **1. Clone the repo.** Every command below runs from inside the `cromford`
 folder.

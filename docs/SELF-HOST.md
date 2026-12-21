@@ -11,12 +11,15 @@ Read this first, because it sets what you can and can't do yet.
 
 `bin/selfhost-install.sh` plans an install. It reads your settings, checks
 them, and prints every resource, env line, spend cap and secret name the
-install needs. It makes no network call and writes nothing. The step that
-actually creates resources (`--apply`) is not built yet. Run it today and it
-exits 2 without touching anything.
+install needs. The dry-run makes no network call and writes nothing.
+
+The step that creates resources (`--apply`) is built for the Cloudflare
+storage only: the 2 D1 databases, the watchdog KV namespace and the R2 bucket.
+It does not create the workers, the console, the hub, the build pool, or the
+GitHub, model and chat connections yet.
 
 So the dry-run is how you prove your settings are complete. Creating the
-resources is still done by hand, and
+other resources is still done by hand, and
 [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md) walks through that. This page links
 to it and doesn't repeat it.
 
@@ -144,7 +147,7 @@ Least privilege for each credential:
 bin/selfhost-install.sh --config selfhost.conf --dry-run
 ```
 
-`--dry-run` is the default and the only mode built. A good run exits 0 and
+`--dry-run` is the default. A good run exits 0 and
 prints, in this order:
 
 - `RESOURCE <provider> <kind> <name> <action> from=<setting>`. Each row is one
@@ -155,7 +158,7 @@ prints, in this order:
 - `SETTING <key>=<value>`. The per-project settings rows `claude_auth.<project>`,
   `runner_lock.<project>` and `cost_ceiling.<project>` (`SELFHOST_CAP_USD_DAY`,
   or `skip(caps off)`). They print only with `SELFHOST_MODEL_AUTH=api-key` or
-  `SELFHOST_RUNNER_LOCK=claude`. `--apply` is not built yet, so write these rows
+  `SELFHOST_RUNNER_LOCK=claude`. `--apply` does not write these rows yet, so write them
   with `bin/load-project.sh --claude-auth <mode> [--runner-lock claude]`, or on
   the console screen Settings > hub > PROJECT ACCOUNTS.
 - `SECRET <NAME> needed-by=<row ids>`. Each secret your settings need, and which rows need it.
@@ -165,22 +168,62 @@ prints, in this order:
 If you've already built some resources by hand, list them in a ledger so the
 plan shows them as `recorded`. The ledger is `<state-dir>/ledger.tsv`, one
 tab-separated line per resource: provider, kind, name, id, created_at. The
-dry-run reads it and never writes it.
+dry-run reads it and never writes it. `--apply` appends to it (section 5).
 
 ```bash
 bin/selfhost-install.sh --config selfhost.conf --dry-run --state <state-dir>
 ```
 
 Exit codes: 0 means the plan printed, 1 means your settings were refused (every
-problem is named in one message), 2 means bad usage or `--apply`, 3 means the
-catalog file is malformed.
+problem is named in one message), 2 means bad usage, 3 means the catalog file
+is malformed.
 
 ## 5. Install
 
-Not built yet. `bin/selfhost-install.sh --apply` exits 2 and creates nothing.
-Until it ships, build the resources from your dry-run plan by hand, following
-[docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md). The plan gives you the exact names,
-env lines and secret names to use.
+`--apply` creates the Cloudflare storage rows of your plan: the D1 databases
+`harness-jobs` and `harness-locks`, the KV namespace `harness-watchdog` and
+your R2 backup bucket. Every other row is still built by hand from your
+dry-run plan, following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md). The plan
+gives you the exact names, env lines and secret names to use.
+
+Put a Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN`.
+The token needs 3 account permissions: `D1 Edit`, `Workers KV Storage Edit`
+and `Workers R2 Storage Edit`. Do not put it in `selfhost.conf` or in any
+other file. The installer reads it from the environment and never prints it.
+The machine needs `npx` (Node.js) and GNU `timeout`. R2 must be turned on for
+your account.
+
+```bash
+bin/selfhost-install.sh --config selfhost.conf --apply --state <state-dir>
+```
+
+Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The action says
+what happened to the row:
+
+- `created`: this run created it.
+- `exists`: your account already had it. Apply did not change it.
+- `recorded`: your ledger already had it. Apply made no call for it.
+- `skip(<term>)`: a setting turns the row off.
+- `pending(<slice>)`: a later version of the installer creates it. Build it
+  by hand today.
+- `failed`: a Cloudflare call failed. Apply stops at this row and prints the
+  cause.
+
+Apply appends one line to `<state-dir>/ledger.tsv` for each `created` and
+`exists` row, as soon as Cloudflare confirms it. It never changes or removes a
+line. Keep the state dir. Its ledger holds the D1 database ids and the KV
+namespace id that the workers' wrangler configs need.
+
+A second run with the same command makes 0 calls and needs no token. If a run
+fails, fix the cause and run the same command again. It continues from the
+failed row.
+
+Apply does not write the `ENV`, `CAP` or `SETTING` lines of your plan yet.
+
+Exit codes of `--apply`: 0 means every storage row is done, 4 means it refused
+before any call (no token, no `npx`, no `timeout`, or the state path is a
+file), 5 means a Cloudflare call failed. Codes 1, 2 and 3 mean the same as in
+section 4.
 
 ## 6. Onboard your first repo
 
