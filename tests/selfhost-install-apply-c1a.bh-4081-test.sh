@@ -26,6 +26,8 @@
 #   R3  near-match names are not the resource
 #   R4  a ledger append that fails after the create: rc 5, the next run heals
 #   R5  --state names a file: rc 4 before any call
+#   R6  a hand-written ledger line with no final newline is read, by apply and the dry-run
+#   D1  the template, the catalog and the guides do not say apply is not built
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-install-apply-c1a.bh-4081-test.sh
 set -uo pipefail
@@ -238,7 +240,8 @@ bash "$SH" --config "$T/full.conf" --dry-run 2>/dev/null \
   | sed -E '/^RESOURCE cloudflare (d1|kv|r2) /s/ create / recorded /; /^SUMMARY /d' > "$T/a8.want"
 bash "$SH" --config "$T/full.conf" --dry-run --state "$T/a1/state" 2>/dev/null | sed '/^SUMMARY /d' > "$T/a8.got"
 [ -s "$T/a8.want" ] && cmp -s "$T/a8.want" "$T/a8.got" && ok || bad "A8 the dry-run after an apply differs in more than the 4 recorded rows"
-bash "$SH" --help 2>/dev/null | grep -q '5 a provider call failed' && ok || bad "A8 --help does not name exit 5"
+OUT=$(bash "$SH" --help 2>/dev/null)
+grep -q '5 a provider call failed' <<< "$OUT" && ok || bad "A8 --help does not name exit 5"
 
 # ── F1: the third storage row fails ──────────────────────────────────────────
 fresh f1; echo 'kv namespace create' > "$STUB_CLOUD/fail"; apply
@@ -307,6 +310,26 @@ fresh r5; : > "$T/r5/afile"; ST="$T/r5/afile"; apply
 [ -z "$OUT" ] && ok || bad "R5 a refused apply printed: $OUT"
 [ "$(calls_n)" = 0 ] && ok || bad "R5 a refused apply made calls"
 grep -qxF "  $T/r5/afile exists and is not a directory" <<< "$ERR" && ok || bad "R5 stderr: $ERR"
+
+# ── R6: a hand-written last ledger line with no final newline is still read ──
+fresh r6; mkdir -p "$ST"; echo hand-id > "$STUB_CLOUD/d1/harness-jobs"
+printf 'cloudflare\td1\tharness-jobs\thand-id\t2026-10-04T00:00:00Z' > "$ST/ledger.tsv"; apply
+has "RESOURCE cloudflare d1 harness-jobs recorded from=fixed" && ok || bad "R6 a ledger line with no final newline was not read: $(grep 'harness-jobs' <<< "$OUT")"
+[ "$(grep -c $'\td1\tharness-jobs\t' "$ST/ledger.tsv")" = 1 ] && ok || bad "R6 the ledger holds the same resource twice"
+grep -q ' created=3 exists=0 recorded=1 ' <<< "$OUT" && ok || bad "R6 summary: $(grep '^SUMMARY' <<< "$OUT")"
+fresh r6b; mkdir -p "$ST"
+printf 'cloudflare\td1\tharness-jobs\ta\tt\ncloudflare\td1\tharness-locks\tb\tt\ncloudflare\tkv\tharness-watchdog\tc\tt\ncloudflare\tr2\tacme-backup\tacme-backup\tt' > "$ST/ledger.tsv"
+OUT=$(bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/r6b.err"); RC=$?
+[ "$RC" = 0 ] && [ "$(calls_n)" = 0 ] && ok || bad "R6b a full hand-written ledger still needed a call or a token: rc=$RC $(cat "$T/r6b.err")"
+OUT=$(bash "$SH" --config "$T/full.conf" --dry-run --state "$ST" 2>/dev/null)
+has "RESOURCE cloudflare r2 acme-backup recorded from=BACKUP_S3_BUCKET" && ok || bad "R6b the dry-run does not read the unterminated line"
+
+# ── D1: no operator-facing file still says --apply does not exist ────────────
+stale=$(grep -nE -- '--apply is not built|Apply is not built|asks for them at apply time|no install ledger' \
+  "$REPO/env-templates/selfhost.conf.example" "$REPO/catalog/selfhost/resources.tsv" "$REPO/docs/SELF-HOST.md" \
+  "$REPO/docs/quickstart.md" "$REPO/docs/guide/01-quickstart.md" "$REPO/README.md")
+[ -z "$stale" ] && ok || bad "D1 a file an operator reads still says apply is not built: $stale"
+grep -qF 'a Cloudflare call or the ledger write failed' "$REPO/docs/SELF-HOST.md" && ok || bad "D1 the guide does not name the ledger write as a cause of a failed row"
 
 [ ! -s "$T/forbidden.log" ] && ok || bad "a network tool other than npx was called: $(cat "$T/forbidden.log")"
 echo "selfhost-install-apply-c1a.bh-4081: $PASS passed, $FAIL failed"

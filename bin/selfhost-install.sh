@@ -211,7 +211,8 @@ fi
 # The ledger keys, one provider<TAB>kind<TAB>name per line between newlines.
 LEDGER=$'\n'
 if [ -n "$STATE" ] && [ -r "$STATE/ledger.tsv" ]; then
-  while IFS=$'\t' read -r lp lk ln _; do
+  # `|| [ -n "${lp:-}" ]`: a hand-written last line with no newline is still a row.
+  while IFS=$'\t' read -r lp lk ln _ || [ -n "${lp:-}" ]; do
     [ -n "$lp" ] && LEDGER+="$lp"$'\t'"$lk"$'\t'"$ln"$'\n'
   done < "$STATE/ledger.tsv"
 fi

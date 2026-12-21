@@ -4,11 +4,13 @@
 #   bin/selfhost-install.sh --config <your copy>
 #
 # That prints the plan (every resource, every env line, every cap, every secret
-# name) and creates nothing. --apply is not built yet.
+# name) and creates nothing. Add --apply --state <dir> to create the Cloudflare
+# storage rows. The other rows are still built by hand.
 #
 # SECRETS NEVER GO IN THIS FILE. No tokens, keys or passwords: the installer
-# refuses any key that looks like one. It asks for them at apply time and keeps
-# them only under /etc/harness/env/. The plan lists their NAMES.
+# refuses any key that looks like one. --apply reads the Cloudflare API token
+# from the environment variable CLOUDFLARE_API_TOKEN. Every other secret is
+# kept only under /etc/harness/env/ on the box. The plan lists their NAMES.
 #
 # The file is read as data, KEY=value per line, never sourced. Unknown keys and
 # duplicate keys are refused, so a typo cannot fall back to a default. Blank

@@ -206,8 +206,8 @@ what happened to the row:
 - `skip(<term>)`: a setting turns the row off.
 - `pending(<slice>)`: a later version of the installer creates it. Build it
   by hand today.
-- `failed`: a Cloudflare call failed. Apply stops at this row and prints the
-  cause.
+- `failed`: a Cloudflare call or the ledger write failed. Apply stops at this
+  row and prints the cause.
 
 Apply appends one line to `<state-dir>/ledger.tsv` for each `created` and
 `exists` row, as soon as Cloudflare confirms it. It never changes or removes a
@@ -222,8 +222,7 @@ Apply does not write the `ENV`, `CAP` or `SETTING` lines of your plan yet.
 
 Exit codes of `--apply`: 0 means every storage row is done, 4 means it refused
 before any call (no token, no `npx`, no `timeout`, or the state path is a
-file), 5 means a Cloudflare call failed. Codes 1, 2 and 3 mean the same as in
-section 4.
+file), 5 means a row failed. Codes 1, 2 and 3 mean the same as in section 4.
 
 ## 6. Onboard your first repo
 
@@ -307,12 +306,13 @@ bin/selfhost-install.sh --config selfhost.conf --dry-run
 
 ## 10. Uninstall
 
-The dry-run created nothing, so there's nothing to undo from it. For resources
-you built by hand, the table in section 2 is the list to delete, filtered by
-your settings (your dry-run's `RESOURCE` lines show exactly which apply to
-you). Remove them in each provider's dashboard or CLI, then delete the secrets
-under `/etc/harness/env/` on each box. This page gives no delete commands
-because there's no install ledger to drive them yet.
+The dry-run created nothing, so there's nothing to undo from it. `--apply`
+created the Cloudflare storage rows, and `<state-dir>/ledger.tsv` lists each
+one with its id. For resources you built by hand, the table in section 2 is
+the list to delete, filtered by your settings (your dry-run's `RESOURCE` lines
+show exactly which apply to you). Remove them in each provider's dashboard or
+CLI, then delete the secrets under `/etc/harness/env/` on each box. This page
+gives no delete commands because no uninstall step reads the ledger yet.
 
 ## 11. Troubleshooting
 

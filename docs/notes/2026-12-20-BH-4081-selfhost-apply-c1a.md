@@ -41,6 +41,9 @@ Doc: SELF-HOST, OPERATOR-SETUP
   `exists`.
 - The BH-9473 hint (where the `SETTING` rows are written today) moved from the
   old refusal to the end of an apply run whose plan has `SETTING` rows.
+- The ledger reader now reads a last line that has no final newline. Before,
+  a hand-written last line was skipped, and its row planned as `create`. This
+  is the one input for which the dry-run output changed.
 
 ## Tests
 
