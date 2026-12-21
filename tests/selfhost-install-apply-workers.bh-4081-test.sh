@@ -8,7 +8,9 @@
 # case can change a worker file and the repo stays as it is. The tree has no
 # .git. `npx` is the shared wrangler stub (tests/lib/selfhost-wrangler-stub.sh)
 # over a fake account in the scratch dir. No case reaches a network: wrangler,
-# fly, flyctl, gh, curl, wget and git are stubs that must never be called.
+# fly, flyctl, gh, curl, wget, git and npm are stubs that must never be called.
+# The tree's catalog has no cf-worker-jobs row, so the suite tests its own 2
+# workers; tests/selfhost-install-apply-jobs.bh-4081-test.sh owns the jobs worker.
 #
 #   W1  clean account: storage rows first, then both workers; 6 ledger lines, 14 calls
 #   W2  the config wrangler saw holds the operator's ids; the locks schema was sent
@@ -51,6 +53,7 @@ TREE="$T/tree"
 scratch_install_closure bin/selfhost-install.sh "$TREE" >/dev/null || exit 1
 mkdir -p "$TREE/catalog" "$TREE/env-templates" "$TREE/worker"
 cp -R "$REPO/catalog/selfhost" "$TREE/catalog/selfhost"
+grep -v '^cf-worker-jobs'$'\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
 cp "$REPO/env-templates/selfhost.conf.example" "$TREE/env-templates/"
 cp -R "$REPO/locks-worker" "$TREE/locks-worker"
 cp -R "$REPO/worker/watchdog" "$TREE/worker/watchdog"
@@ -59,7 +62,7 @@ SH="$TREE/bin/selfhost-install.sh"
 # ── the stubs ────────────────────────────────────────────────────────────────
 mkdir -p "$T/stubs" "$T/npm" "$T/tmp"
 export npm_config_cache="$T/npm" TMPDIR="$T/tmp"   # wrangler-run.sh and the copy stay inside the scratch dir
-for t in wrangler fly flyctl gh curl wget git; do
+for t in wrangler fly flyctl gh curl wget git npm; do
   printf '#!/bin/bash\necho "%s $*" >> "%s/forbidden.log"\nexit 0\n' "$t" "$T" > "$T/stubs/$t"
   chmod +x "$T/stubs/$t"
 done
@@ -113,7 +116,6 @@ fresh w1; apply
 [ -z "$ERR" ] && ok || bad "W1 stderr not empty: $ERR"
 has "RESOURCE cloudflare worker harness-locks deployed from=fixed" && ok || bad "W1 no deployed row for harness-locks: $(grep 'worker harness-locks' <<< "$OUT")"
 has "RESOURCE cloudflare worker harness-watchdog deployed from=fixed" && ok || bad "W1 no deployed row for harness-watchdog: $(grep 'worker harness-watchdog' <<< "$OUT")"
-has "RESOURCE cloudflare worker harness-jobs pending(C1b2) from=fixed" && ok || bad "W1 the jobs worker is not pending(C1b2): $(grep 'worker harness-jobs' <<< "$OUT")"
 [ "$(ledger_n)" = 6 ] && ok || bad "W1 ledger has $(ledger_n) lines, want 6"
 [ "$(calls_n)" = 14 ] && ok || bad "W1 the stub got $(calls_n) calls, want 14"
 grep -qE $'^cloudflare\tworker\tharness-locks\tharness-locks\t[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$ST/ledger.tsv" 2>/dev/null && ok || bad "W1 no ledger line for worker harness-locks with its name as the id"
@@ -122,7 +124,7 @@ grep -q $'^cloudflare\tworker\tharness-watchdog\tharness-watchdog\t' "$ST/ledger
 nres=$(grep -c '^RESOURCE ' <<< "$OUT")
 grep -qxE "SUMMARY resources=$nres created=4 deployed=2 exists=0 recorded=0 skipped=[0-9]+ pending=[0-9]+ failed=0 live_calls=14 writes=6" <<< "$OUT" && ok || bad "W1 summary: $(grep '^SUMMARY' <<< "$OUT")"
 [ "$(grep '^RESOURCE ' <<< "$OUT" | sed -n '1,4p' | awk '{print $3}' | tr '\n' ' ')" = "d1 d1 kv r2 " ] && ok || bad "W1 the 4 storage rows are not the first 4 RESOURCE lines: $(grep '^RESOURCE ' <<< "$OUT" | sed -n '1,4p' | awk '{print $3}' | tr '\n' ' ')"
-[ "$(grep '^RESOURCE cloudflare worker ' <<< "$OUT" | awk '{print $4}' | tr '\n' ' ')" = "harness-jobs harness-locks harness-watchdog " ] && ok || bad "W1 the worker rows are not in catalog order"
+[ "$(grep '^RESOURCE cloudflare worker ' <<< "$OUT" | awk '{print $4}' | tr '\n' ' ')" = "harness-locks harness-watchdog " ] && ok || bad "W1 the worker rows are not in catalog order"
 [ "$(tail -3 "$STUB_LOG" | cut -d'|' -f1 | sed 's/ --.*//' | tr '\n' ';')" = "d1 execute harness-locks;deploy;deploy;" ] && ok || bad "W1 the last 3 calls are not the locks schema, the locks deploy, the watchdog deploy: $(tail -3 "$STUB_LOG" | cut -d'|' -f1 | cut -c1-24 | tr '\n' ';')"
 
 # ── W2: what wrangler saw ────────────────────────────────────────────────────

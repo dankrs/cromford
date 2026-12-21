@@ -5,7 +5,7 @@
 # Telegram/Slack). The dry-run reads the settings, validates them, and prints
 # the plan. It makes no network call and writes nothing. --apply creates the
 # Cloudflare storage rows (2 D1 databases, the watchdog KV namespace, the R2
-# bucket) and deploys 2 workers. Every other row prints `pending(<slice>)` and
+# bucket) and deploys 3 workers. Every other row prints `pending(<slice>)` and
 # is still built by hand. The SETTING rows are written by bin/load-project.sh
 # --claude-auth/--runner-lock and by the console screen Settings > hub >
 # PROJECT ACCOUNTS.
@@ -21,12 +21,17 @@
 #     --apply    for each Cloudflare d1, kv and r2 row that is not in the
 #                ledger: look it up, create it when it is absent, and append
 #                one ledger line when the provider confirms. Then, for the
-#                harness-locks and harness-watchdog worker rows: copy the
-#                worker's folder to a temp folder, write the account id and
-#                the ledger's ids into the copy's wrangler.jsonc, send its
-#                schema.sql to D1 when it has one, and deploy from the copy.
-#                No tracked file changes. Needs --state (made when absent),
-#                npx and timeout. Every call goes through
+#                harness-jobs, harness-locks and harness-watchdog worker rows:
+#                copy the worker's folder to a temp folder, write the account
+#                id and the ledger's ids into the copy's wrangler.jsonc, send
+#                its schema.sql to D1 when it has one, and deploy from the copy.
+#                harness-jobs is built in a temp tree that also holds
+#                agent-core/ and catalog/: the 4 generators of this tree write
+#                its lanes, llm-sites and context-budgets catalogs and its
+#                schema.sql into it, and `npm ci` runs in it with no token.
+#                No file of this tree changes. Needs --state (made when absent),
+#                npx and timeout; for harness-jobs also npm, jq and GNU find.
+#                Every wrangler call goes through
 #                bin/lib/wrangler-run.sh. The token is read from the
 #                environment variable CLOUDFLARE_API_TOKEN only and is never
 #                printed. The same command continues a run that failed.
@@ -65,7 +70,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CATALOG="${SELFHOST_CATALOG:-$ROOT/catalog/selfhost/resources.tsv}"
 CONFIG=""; STATE=""; MODE=dry-run; SAW_DRY=""
 
-usage() { sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; }
 die_usage() { echo "selfhost-install: $1" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
@@ -264,7 +269,7 @@ slice_of() {  # slice_of <provider> <kind> <name> — `apply`, or the slice that
   case "$1 $2" in
     "cloudflare d1"|"cloudflare kv"|"cloudflare r2") echo apply ;;
     "cloudflare worker")
-      case "$3" in harness-locks|harness-watchdog) echo apply ;; *) echo C1b2 ;; esac ;;
+      case "$3" in harness-locks|harness-watchdog|harness-jobs) echo apply ;; *) echo later ;; esac ;;
     "cloudflare pages")         echo C1c ;;
     fly\ *|vm\ *)               echo C2 ;;
     github\ *|model\ *|chat\ *) echo C3 ;;
@@ -276,7 +281,7 @@ is_storage() {  # is_storage <provider> <kind> — the rows apply makes first
   return 1
 }
 N_CALLS=0; N_WRITES=0; CF_OUT=""; CF_ID=""; CF_RC=0; ACT=""; FAIL_STEP=""; FAIL_RC=0; NOW=""
-WORK=""; W_DIR=""; W_D1=""; W_KV=""
+WORK=""; W_DIR=""; W_D1=""; W_KV=""; W_TREE=""
 # cf_call_in <dir> <timeout_s> <wrangler args...> — CF_OUT is the output; the
 # exit code is wrangler's. The account id is always the one of the settings,
 # also when the operator's shell exports another. stdin is /dev/null, so
@@ -358,13 +363,50 @@ ledger_id() {  # ledger_id <provider> <kind> <name> — the id of its last ledge
 }
 # The catalog has no column for these: the folder of the worker's source, the
 # D1 database it binds and the KV namespace it binds (the kv row of its name).
-worker_facts() {  # worker_facts <name> — W_DIR, W_D1, W_KV; rc 1 for a worker apply does not deploy
-  W_DIR=""; W_D1=""; W_KV=""
+# W_TREE=1: the worker imports files from outside its folder and needs
+# generated inputs and `npm ci`, so it is built in a small tree (see tree_compose).
+worker_facts() {  # worker_facts <name> — W_DIR, W_D1, W_KV, W_TREE; rc 1 for a worker apply does not deploy
+  W_DIR=""; W_D1=""; W_KV=""; W_TREE=""
   case "$1" in
     harness-locks)    W_DIR=locks-worker;    W_D1=harness-locks ;;
     harness-watchdog) W_DIR=worker/watchdog; W_KV=harness-watchdog ;;
+    harness-jobs)     W_DIR=worker/jobs;     W_D1=harness-jobs; W_TREE=1 ;;
     *) return 1 ;;
   esac
+}
+# local_run <timeout_s> <dir> <command...> — a local step of a tree worker.
+# CF_OUT is the combined output; the exit code is the command's. The token is
+# not in its environment and stdin is /dev/null. It does not count a call.
+local_run() {
+  local t="$1" dir="$2"; shift 2
+  CF_OUT=$(cd "$dir" && unset CLOUDFLARE_API_TOKEN && timeout "$t" "$@" </dev/null 2>&1)
+}
+# tree_compose <tree> — build the 4 generated inputs of the jobs worker with
+# the operator's own generators, each output path inside <tree>. An output
+# that is absent or empty after its generator fails the step (rc 1 when the
+# generator exited 0). The tree's copy of each output is removed first, so a
+# stale copy never passes for a new one.
+tree_compose() {
+  local tree="$1" g out rc
+  while read -r g out; do
+    rm -f "$tree/$out"
+    case "$g" in
+      lanes-build.sh)  local_run 120 "$ROOT" bash "$ROOT/bin/$g" --root "$ROOT" --to "$tree/$out" ;;
+      schema-build.sh) local_run 120 "$ROOT" bash "$ROOT/bin/$g" --root "$ROOT" --worker jobs --to "$tree/$out" ;;
+      *)               local_run 120 "$ROOT" bash "$ROOT/bin/$g" --compose --repo "$ROOT" --to "$tree/$out" ;;
+    esac
+    rc=$?
+    [ "$rc" = 0 ] && [ -s "$tree/$out" ] && continue
+    [ "$rc" != 0 ] || rc=1
+    [ -z "$CF_OUT" ] || CF_OUT+=$'\n'
+    CF_OUT+="bin/$g did not build $out"
+    return "$rc"
+  done <<'EOF'
+lanes-build.sh catalog/lanes.json
+llm-sites-build.sh catalog/llm-sites.json
+context-budgets-build.sh catalog/context-budgets.json
+schema-build.sh worker/jobs/schema.sql
+EOF
 }
 # cfg_write <file> <account id> <d1 name> <d1 id> <kv id> — write the ids into
 # a wrangler.jsonc: every uncommented "account_id", the "database_id" on the
@@ -421,7 +463,7 @@ cfg_check() {
     }' "$1"
 }
 apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC, CF_OUT (the detail)
-  local name="$1" d1id="" kvid="" dir s sql first last i
+  local name="$1" d1id="" kvid="" dir s sql first last i rc
   local st=()
   ACT=failed; FAIL_RC=1; CF_OUT=""
   FAIL_STEP=ids
@@ -440,12 +482,30 @@ apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
     trap 'rm -rf "$WORK"' EXIT
   fi
   dir="$WORK/$name"
-  cp -R "$ROOT/$W_DIR" "$dir" || return
+  if [ -n "$W_TREE" ]; then
+    # The tree keeps the repo layout, so the worker's relative imports of
+    # ../../agent-core and ../../catalog resolve.
+    dir="$WORK/$name/$W_DIR"
+    mkdir -p "${dir%/*}" || return
+    cp -R "$ROOT/$W_DIR" "$dir" || return
+    cp -R "$ROOT/agent-core" "$ROOT/catalog" "$WORK/$name/" || return
+    rm -rf "$dir/node_modules" || return
+  else
+    cp -R "$ROOT/$W_DIR" "$dir" || return
+  fi
   FAIL_STEP=config
   CF_OUT="wrangler.jsonc of $name holds an account, database or namespace id that is not the operator's"
   cfg_write "$dir/wrangler.jsonc" "$acct" "$W_D1" "$d1id" "$kvid" || return
   cfg_check "$dir/wrangler.jsonc" "$acct" "$d1id" "$kvid" || return
   CF_OUT=""
+  if [ -n "$W_TREE" ]; then
+    FAIL_STEP=compose
+    tree_compose "$WORK/$name" || { FAIL_RC=$?; return; }
+    FAIL_STEP=install
+    local_run 300 "$dir" npm ci --omit=dev --no-audit --no-fund; rc=$?
+    N_CALLS=$((N_CALLS+1))
+    [ "$rc" = 0 ] || { FAIL_RC=$rc; return; }
+  fi
   if [ -n "$W_D1" ]; then
     # A worker that binds a database is never deployed before its tables.
     FAIL_STEP=schema
@@ -469,14 +529,16 @@ apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
 # The preflight ends before the first RESOURCE line prints. It runs only when a
 # row needs a provider call, so a rerun over a full ledger needs no token.
 if [ "$MODE" = apply ]; then
-  need=0
+  need=0; need_tree=0
   for i in "${!R_ID[@]}"; do
     [ -z "$(false_term "${R_WHEN[$i]}")" ] || continue
     if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
     for p in ${targets[@]+"${targets[@]}"}; do
       name="$(expand "${R_NAME[$i]}" "$p")"
       [ "$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}" "$name")" = apply ] || continue
-      in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" || need=1
+      in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" && continue
+      need=1
+      if [ "${R_KIND[$i]}" = worker ] && worker_facts "$name" && [ -n "$W_TREE" ]; then need_tree=1; fi
     done
   done
   if [ "$need" = 1 ]; then
@@ -485,6 +547,15 @@ if [ "$MODE" = apply ]; then
     command -v npx >/dev/null 2>&1 || PRE+=("npx is not on PATH (wrangler runs through it)")
     command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
     [ ! -e "$STATE" ] || [ -d "$STATE" ] || PRE+=("$STATE exists and is not a directory")
+    if [ "$need_tree" = 1 ]; then
+      command -v npm >/dev/null 2>&1 || PRE+=("npm is not on PATH (the harness-jobs worker needs npm ci)")
+      command -v jq >/dev/null 2>&1 || PRE+=("jq is not on PATH (the generators of the harness-jobs worker call it)")
+      for g in lanes-build.sh llm-sites-build.sh context-budgets-build.sh schema-build.sh; do
+        [ -f "$ROOT/bin/$g" ] || PRE+=("bin/$g is absent (the harness-jobs worker is built with it)")
+      done
+      # bin/schema-build.sh lists its fragments with find -printf (GNU find only).
+      find "$ROOT/bin" -maxdepth 0 -printf '' >/dev/null 2>&1 || PRE+=("find does not know -printf (the harness-jobs worker needs GNU find: run apply on Linux or WSL2)")
+    fi
     if [ "${#PRE[@]}" -gt 0 ]; then
       echo "selfhost-install: --apply refused, nothing was created:" >&2
       printf '  %s\n' ${PRE[@]+"${PRE[@]}"} >&2

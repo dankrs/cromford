@@ -21,6 +21,15 @@
 #             and prints the token, so a suite can prove the redaction.
 #             Line 2 is optional: the call fails only when its working
 #             directory contains that string.
+#   failnth   line 1 is an args prefix, line 2 is a number N. The Nth call
+#             whose args start with the prefix fails the way `fail` does.
+#             The count is kept in failnth.n.
+#
+# Probe, a file in $STUB_CLOUD:
+#   probe     one path per line, relative to the folder of the deployed
+#             config. Each deploy writes worker/<name>.probe, one line per
+#             path: <path><TAB><value>. The value is the cksum number of a
+#             file, `dir` for a folder, or `absent`.
 selfhost_wrangler_stub() {
   mkdir -p "$1" || return 1
   cat > "$1/npx" <<'STUB'
@@ -36,6 +45,15 @@ if [ -f "$C/fail" ]; then
   f=$(sed -n 1p "$C/fail"); in=$(sed -n 2p "$C/fail")
   case "$args" in
     "$f"*) case "$PWD" in *"$in"*) echo "⛅️ wrangler 4.176.0"; echo "✘ [ERROR] stub failure token=${CLOUDFLARE_API_TOKEN:-}"; exit 1 ;; esac ;;
+  esac
+fi
+if [ -f "$C/failnth" ]; then
+  f=$(sed -n 1p "$C/failnth"); nth=$(sed -n 2p "$C/failnth")
+  case "$args" in
+    "$f"*)
+      k=0; [ -f "$C/failnth.n" ] && k=$(cat "$C/failnth.n")
+      k=$((k+1)); echo "$k" > "$C/failnth.n"
+      if [ "$k" = "$nth" ]; then echo "⛅️ wrangler 4.176.0"; echo "✘ [ERROR] stub failure token=${CLOUDFLARE_API_TOKEN:-}"; exit 1; fi ;;
   esac
 fi
 count() { local n=0 f; for f in "$C/$1"/*; do [ -f "$f" ] && n=$((n+1)); done; echo "$n"; }
@@ -75,6 +93,16 @@ case "$1 ${2:-}" in
     need_cfg
     name=$(sed -n '/^[[:space:]]*\/\//d; s/^[[:space:]]*"name":[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | sed -n 1p)
     cp "$cfg" "$C/worker/$name.jsonc"
+    if [ -f "$C/probe" ]; then
+      d=$(dirname "$cfg")
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if [ -d "$d/$p" ]; then v=dir
+        elif [ -f "$d/$p" ]; then v=$(cksum < "$d/$p" | cut -d' ' -f1)
+        else v=absent; fi
+        printf '%s\t%s\n' "$p" "$v"
+      done < "$C/probe" > "$C/worker/$name.probe"
+    fi
     cp "$(dirname "$cfg")/src/index.js" "$C/worker/$name.main"
     echo "Uploaded $name"; echo "Current Version ID: stub-version-1"; exit 0 ;;
   "d1 execute")  # d1 execute <db> --remote --yes --command <sql> --config <file>

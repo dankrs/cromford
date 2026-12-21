@@ -8,8 +8,10 @@
 # over a fake account kept in the scratch dir ($STUB_CLOUD/{d1,kv,r2}/<name>,
 # each file holds the id) and logs one line per call to $STUB_LOG. The list
 # shapes it prints are the ones wrangler 4.176.0 prints. No case reaches a
-# network: wrangler, fly, flyctl, gh, curl and wget are stubs that must never
-# be called.
+# network: wrangler, fly, flyctl, gh, curl, wget and npm are stubs that must
+# never be called. The suite's catalog has no cf-worker-jobs row
+# (SELFHOST_CATALOG); tests/selfhost-install-apply-jobs.bh-4081-test.sh owns
+# the jobs worker.
 #
 #   A1  clean account: 4 rows created, 2 workers deployed, 6 ledger lines, 14 calls
 #   A2  rerun: 0 calls, no token needed, ledger byte-identical
@@ -44,7 +46,7 @@ TOKEN=fixture-do-not-ship-cf-token
 # ── the stubs ────────────────────────────────────────────────────────────────
 mkdir -p "$T/stubs" "$T/npm" "$T/tmp"
 export npm_config_cache="$T/npm" TMPDIR="$T/tmp"   # wrangler-run.sh stays inside the scratch dir
-for t in wrangler fly flyctl gh curl wget; do
+for t in wrangler fly flyctl gh curl wget npm; do
   printf '#!/bin/bash\necho "%s $*" >> "%s/forbidden.log"\nexit 0\n' "$t" "$T" > "$T/stubs/$t"
   chmod +x "$T/stubs/$t"
 done
@@ -52,6 +54,10 @@ done
 . "$(dirname "$0")/lib/selfhost-wrangler-stub.sh" || exit 1
 selfhost_wrangler_stub "$T/stubs"
 export PATH="$T/stubs:$PATH"
+# The catalog without the jobs worker row (see the header). Exported once:
+# the suite also calls the installer outside apply().
+grep -v '^cf-worker-jobs'$'\t' "$REPO/catalog/selfhost/resources.tsv" > "$T/catalog.tsv"
+export SELFHOST_CATALOG="$T/catalog.tsv"
 
 # conf <file> [KEY=VAL ...] — the template with blanks filled by made-up values,
 # then each KEY=VAL replacing that key's line (the fill of the dry-run suite).
@@ -171,7 +177,6 @@ OUT=$(bash "$SH" --config "$T/full.conf" --dry-run --apply --state "$T/a5" 2>"$T
 grep -qF "$TOKEN" "$T/a1.calls" "$T/a1.out" "$T/a1.err" "$T/a1/state/ledger.tsv" && bad "A6 the token value was written somewhere" || ok
 
 # ── A7: later slices ─────────────────────────────────────────────────────────
-grep -qx "RESOURCE cloudflare worker harness-jobs pending(C1b2) from=fixed" "$T/a1.out" && ok || bad "A7 the jobs worker is not pending(C1b2)"
 grep -qx "RESOURCE cloudflare pages acme-console pending(C1c) from=CONSOLE_PAGES_PROJECT" "$T/a1.out" && ok || bad "A7 the console is not pending(C1c)"
 grep -qE '^RESOURCE fly app .* pending\(C2\) ' "$T/a1.out" && ok || bad "A7 no fly row is pending(C2)"
 grep -qE '^RESOURCE github .* pending\(C3\) ' "$T/a1.out" && ok || bad "A7 no github row is pending(C3)"
