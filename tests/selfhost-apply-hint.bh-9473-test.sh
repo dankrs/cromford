@@ -12,7 +12,7 @@
 #   A2b the same with oauth and no runner lock: stderr is empty
 #   A3  A1 creates nothing; A2 leaves the ledger as it was; no sk-ant- anywhere
 #
-# The ledger already holds the four storage rows, so no case makes a provider
+# The ledger already holds the four storage rows and the two worker rows, so no case makes a provider
 # call and no token is set.
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-apply-hint.bh-9473-test.sh
@@ -56,7 +56,7 @@ fill() {
 }
 fill "$T/work/full.conf" api-key
 fill "$T/work/oauth.conf" oauth
-for row in 'd1 harness-jobs' 'd1 harness-locks' 'kv harness-watchdog' 'r2 acme-backup'; do
+for row in 'd1 harness-jobs' 'd1 harness-locks' 'kv harness-watchdog' 'r2 acme-backup' 'worker harness-locks' 'worker harness-watchdog'; do
   printf 'cloudflare\t%s\t%s\tid-example\t2026-10-04T00:00:00Z\n' "${row% *}" "${row#* }"
 done > "$T/state/ledger.tsv"
 cp "$T/state/ledger.tsv" "$T/ledger.before"
@@ -80,7 +80,7 @@ NL=$(grep -c . "$T/err2")
 grep -qF 'bin/load-project.sh --claude-auth' <<< "$L" && ok || bad "A2 the hint does not name bin/load-project.sh --claude-auth: $L"
 grep -qF 'PROJECT ACCOUNTS' <<< "$L" && ok || bad "A2 the hint does not name PROJECT ACCOUNTS: $L"
 grep -qF 'cost_ceiling.<project>' <<< "$L" && ok || bad "A2 the hint does not name cost_ceiling.<project>: $L"
-grep -q '^SUMMARY .* recorded=4 .* live_calls=0 writes=0$' <<< "$OUT" && ok || bad "A2 the apply did not run over the full ledger: $OUT"
+grep -q '^SUMMARY .* recorded=6 .* live_calls=0 writes=0$' <<< "$OUT" && ok || bad "A2 the apply did not run over the full ledger: $OUT"
 
 # A2b
 OUT=$(bash "$SH" --config "$T/work/oauth.conf" --apply --state "$T/state" 2>"$T/err2b"); RC=$?

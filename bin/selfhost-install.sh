@@ -20,8 +20,13 @@
 #                as `recorded` instead of `create`. The dry-run never writes it.
 #     --apply    for each Cloudflare d1, kv and r2 row that is not in the
 #                ledger: look it up, create it when it is absent, and append
-#                one ledger line when the provider confirms. Needs --state
-#                (made when absent), npx and timeout. Every call goes through
+#                one ledger line when the provider confirms. Then, for the
+#                harness-locks and harness-watchdog worker rows: copy the
+#                worker's folder to a temp folder, write the account id and
+#                the ledger's ids into the copy's wrangler.jsonc, send its
+#                schema.sql to D1 when it has one, and deploy from the copy.
+#                No tracked file changes. Needs --state (made when absent),
+#                npx and timeout. Every call goes through
 #                bin/lib/wrangler-run.sh. The token is read from the
 #                environment variable CLOUDFLARE_API_TOKEN only and is never
 #                printed. The same command continues a run that failed.
@@ -48,8 +53,9 @@
 #                              project, a Fly secret, never a conf value
 #   SUMMARY resources=<n> create=<n> recorded=<n> skipped=<n> live_calls=0 writes=0
 # Output of --apply: one RESOURCE line per row with the action that happened
-# (created, exists, recorded, skip(<term>), pending(<slice>), failed), then
-#   SUMMARY resources=<n> created=<n> exists=<n> recorded=<n> skipped=<n> pending=<n> failed=<n> live_calls=<n> writes=<n>
+# (created, deployed, exists, recorded, skip(<term>), pending(<slice>),
+# failed), the d1, kv and r2 rows first and then the other rows, then
+#   SUMMARY resources=<n> created=<n> deployed=<n> exists=<n> recorded=<n> skipped=<n> pending=<n> failed=<n> live_calls=<n> writes=<n>
 # and, when the plan has SETTING rows, one stderr line that names their writers.
 # Exit: 0 done, 1 settings refused, 2 usage, 3 catalog malformed, 4 apply preflight refused, 5 a provider call failed.
 set -uo pipefail
@@ -59,7 +65,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CATALOG="${SELFHOST_CATALOG:-$ROOT/catalog/selfhost/resources.tsv}"
 CONFIG=""; STATE=""; MODE=dry-run; SAW_DRY=""
 
-usage() { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'; }
 die_usage() { echo "selfhost-install: $1" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
@@ -254,28 +260,38 @@ in_ledger() {  # in_ledger <provider> <kind> <name>
 # Each row: look it up, create it when absent, read its id from a second
 # lookup, then append the ledger line. The ledger line is written only after
 # the provider confirmed, and no line is ever rewritten or removed.
-slice_of() {  # slice_of <provider> <kind> — `apply`, or the slice that will create the row
+slice_of() {  # slice_of <provider> <kind> <name> — `apply`, or the slice that will create the row
   case "$1 $2" in
     "cloudflare d1"|"cloudflare kv"|"cloudflare r2") echo apply ;;
-    "cloudflare worker")        echo C1b ;;
+    "cloudflare worker")
+      case "$3" in harness-locks|harness-watchdog) echo apply ;; *) echo C1b2 ;; esac ;;
     "cloudflare pages")         echo C1c ;;
     fly\ *|vm\ *)               echo C2 ;;
     github\ *|model\ *|chat\ *) echo C3 ;;
     *)                          echo later ;;
   esac
 }
+is_storage() {  # is_storage <provider> <kind> — the rows apply makes first
+  case "$1 $2" in "cloudflare d1"|"cloudflare kv"|"cloudflare r2") return 0 ;; esac
+  return 1
+}
 N_CALLS=0; N_WRITES=0; CF_OUT=""; CF_ID=""; CF_RC=0; ACT=""; FAIL_STEP=""; FAIL_RC=0; NOW=""
-# cf_call <wrangler args...> — CF_OUT is the output; the exit code is wrangler's.
-# The state dir is the working directory, so wrangler finds no project config
-# and cannot patch a checked-in wrangler.jsonc. stdin is /dev/null, so it
-# cannot prompt.
-cf_call() {
-  local rc
-  CF_OUT=$(cd "$STATE" && CLOUDFLARE_ACCOUNT_ID="$acct" WRANGLER_SEND_METRICS=false wrangler_run 120 "$@" </dev/null)
+WORK=""; W_DIR=""; W_D1=""; W_KV=""
+# cf_call_in <dir> <timeout_s> <wrangler args...> — CF_OUT is the output; the
+# exit code is wrangler's. The account id is always the one of the settings,
+# also when the operator's shell exports another. stdin is /dev/null, so
+# wrangler cannot prompt.
+cf_call_in() {
+  local rc dir="$1" t="$2"; shift 2
+  CF_OUT=$(cd "$dir" && CLOUDFLARE_ACCOUNT_ID="$acct" WRANGLER_SEND_METRICS=false wrangler_run "$t" "$@" </dev/null)
   rc=$?
   N_CALLS=$((N_CALLS+1))
   return "$rc"
 }
+# cf_call <wrangler args...> — a storage call. The state dir is the working
+# directory, so wrangler finds no project config and cannot patch a checked-in
+# wrangler.jsonc.
+cf_call() { cf_call_in "$STATE" 120 "$@"; }
 list_id() {  # list_id <id key> <name key> <wanted name>: stdin is wrangler's JSON list
   awk -v ik="\"$1\":" -v nk="\"$2\":" -v want="$3" '
     function val(s) { sub(/^[^:]*:[[:space:]]*"/, "", s); sub(/",?[[:space:]]*$/, "", s); return s }
@@ -326,16 +342,130 @@ apply_row() {  # apply_row <row index> <name> — ACT; on `failed`: FAIL_STEP, F
   ACT="$act"
 }
 
+# ── apply (BH-4081 slice C1b): the harness-locks and harness-watchdog workers ─
+# A worker row has no lookup. Its steps are safe to run again: the schema
+# statements are IF NOT EXISTS, and a deploy of the same code gives the same
+# worker. The deploy runs in a temp copy of the worker's folder that holds the
+# operator's ids, so no tracked wrangler.jsonc ever changes.
+ledger_id() {  # ledger_id <provider> <kind> <name> — the id of its last ledger line, or nothing
+  [ -r "$STATE/ledger.tsv" ] || return 0
+  awk -F'\t' -v p="$1" -v k="$2" -v n="$3" '
+    $1 == p && $2 == k && $3 == n { id = $4 }
+    END { if (id != "") print id }' "$STATE/ledger.tsv"
+}
+# The catalog has no column for these: the folder of the worker's source, the
+# D1 database it binds and the KV namespace it binds (the kv row of its name).
+worker_facts() {  # worker_facts <name> — W_DIR, W_D1, W_KV; rc 1 for a worker apply does not deploy
+  W_DIR=""; W_D1=""; W_KV=""
+  case "$1" in
+    harness-locks)    W_DIR=locks-worker;    W_D1=harness-locks ;;
+    harness-watchdog) W_DIR=worker/watchdog; W_KV=harness-watchdog ;;
+    *) return 1 ;;
+  esac
+}
+# cfg_write <file> <account id> <d1 name> <d1 id> <kv id> — write the ids into
+# a wrangler.jsonc: every uncommented "account_id", the "database_id" on the
+# line that names the database, and the "id" on the KV binding line.
+cfg_write() {
+  awk -v acct="$2" -v dn="$3" -v did="$4" -v kid="$5" '
+    function setval(line, key, val,   i, j, k, rest) {
+      i = index(line, "\"" key "\""); if (!i) return line
+      j = i + length(key) + 2
+      rest = substr(line, j)
+      if (match(rest, /^[[:space:]]*:[[:space:]]*"/) == 0) return line
+      j = j + RLENGTH
+      k = index(substr(line, j), "\""); if (!k) return line
+      return substr(line, 1, j - 1) val substr(line, j + k - 1)
+    }
+    /^[[:space:]]*\/\// { print; next }
+    {
+      $0 = setval($0, "account_id", acct)
+      if (dn != "" && $0 ~ ("\"database_name\"[[:space:]]*:[[:space:]]*\"" dn "\"")) $0 = setval($0, "database_id", did)
+      if ($0 ~ /"binding"[[:space:]]*:[[:space:]]*"KV"/) $0 = setval($0, "id", kid)
+      print
+    }' "$1" > "$1.new" && mv "$1.new" "$1"
+}
+# cfg_check <file> <account id> <d1 id> <kv id> — rc 0 when every uncommented
+# "account_id", "database_id" and "id" value is the operator's, and each id the
+# worker needs is there. It compares with the operator's values and does not
+# look for zeros: a placeholder is not always all zeros.
+cfg_check() {
+  awk -v acct="$2" -v did="$3" -v kid="$4" '
+    function chk(line, key, want,   i, k, rest, v) {
+      rest = line
+      while ((i = index(rest, "\"" key "\"")) > 0) {
+        rest = substr(rest, i + length(key) + 2)
+        if (match(rest, /^[[:space:]]*:[[:space:]]*"/) == 0) continue
+        rest = substr(rest, RLENGTH + 1)
+        k = index(rest, "\""); if (!k) { bad = 1; return }
+        v = substr(rest, 1, k - 1); seen[key]++
+        if (want == "" || v != want) bad = 1
+        rest = substr(rest, k + 1)
+      }
+    }
+    /^[[:space:]]*\/\// { next }
+    { chk($0, "account_id", acct); chk($0, "database_id", did); chk($0, "id", kid) }
+    END {
+      if (did != "" && !seen["database_id"]) bad = 1
+      if (kid != "" && !seen["id"]) bad = 1
+      exit bad
+    }' "$1"
+}
+apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC, CF_OUT (the detail)
+  local name="$1" d1id="" kvid="" dir s sql first last i
+  local st=()
+  ACT=failed; FAIL_RC=1; CF_OUT=""
+  FAIL_STEP=ids
+  worker_facts "$name" || { CF_OUT="no source folder is known for the worker $name"; return; }
+  if [ -n "$W_D1" ]; then
+    d1id=$(ledger_id cloudflare d1 "$W_D1")
+    [ -n "$d1id" ] || { CF_OUT="needs cloudflare d1 $W_D1, which is not in the ledger"; return; }
+  fi
+  if [ -n "$W_KV" ]; then
+    kvid=$(ledger_id cloudflare kv "$W_KV")
+    [ -n "$kvid" ] || { CF_OUT="needs cloudflare kv $W_KV, which is not in the ledger"; return; }
+  fi
+  FAIL_STEP=copy
+  if [ -z "$WORK" ]; then
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-install.XXXXXX") || { WORK=""; return; }
+    trap 'rm -rf "$WORK"' EXIT
+  fi
+  dir="$WORK/$name"
+  cp -R "$ROOT/$W_DIR" "$dir" || return
+  FAIL_STEP=config
+  CF_OUT="wrangler.jsonc of $name holds an account, database or namespace id that is not the operator's"
+  cfg_write "$dir/wrangler.jsonc" "$acct" "$W_D1" "$d1id" "$kvid" || return
+  cfg_check "$dir/wrangler.jsonc" "$acct" "$d1id" "$kvid" || return
+  CF_OUT=""
+  if [ -f "$dir/schema.sql" ]; then
+    FAIL_STEP=schema
+    while IFS= read -r -d '' s; do st+=("$s"); done < <(d1_schema_statements "$dir/schema.sql")
+    [ "${#st[@]}" -gt 0 ] || { CF_OUT="schema.sql of $name reads as 0 statements"; return; }
+    while read -r first last; do
+      sql=""; i="$first"
+      while [ "$i" -le "$last" ]; do sql+="${st[$i]}"$'\n'; i=$((i+1)); done
+      cf_call_in "$dir" 120 d1 execute "$W_D1" --remote --yes --command "$sql" || { FAIL_RC=$?; return; }
+    done < <(printf '%s\0' ${st[@]+"${st[@]}"} | d1_chunk_bounds)
+  fi
+  FAIL_STEP=deploy
+  cf_call_in "$dir" 300 deploy || { FAIL_RC=$?; return; }
+  # The worker is deployed now. When this append fails, the next run deploys
+  # it again and records it.
+  ledger_add cloudflare worker "$name" "$name" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return; }
+  ACT=deployed
+}
+
 # The preflight ends before the first RESOURCE line prints. It runs only when a
 # row needs a provider call, so a rerun over a full ledger needs no token.
 if [ "$MODE" = apply ]; then
   need=0
   for i in "${!R_ID[@]}"; do
-    [ "$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}")" = apply ] || continue
     [ -z "$(false_term "${R_WHEN[$i]}")" ] || continue
     if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
     for p in ${targets[@]+"${targets[@]}"}; do
-      in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$(expand "${R_NAME[$i]}" "$p")" || need=1
+      name="$(expand "${R_NAME[$i]}" "$p")"
+      [ "$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}" "$name")" = apply ] || continue
+      in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" || need=1
     done
   done
   if [ "$need" = 1 ]; then
@@ -351,14 +481,26 @@ if [ "$MODE" = apply ]; then
     fi
     # shellcheck source=bin/lib/wrangler-run.sh
     . "$ROOT/bin/lib/wrangler-run.sh" || { echo "selfhost-install: cannot load bin/lib/wrangler-run.sh; nothing was created" >&2; exit 4; }
+    # shellcheck source=bin/lib/d1-schema.sh
+    . "$ROOT/bin/lib/d1-schema.sh" || { echo "selfhost-install: cannot load bin/lib/d1-schema.sh; nothing was created" >&2; exit 4; }
     mkdir -p "$STATE" || { echo "selfhost-install: cannot make $STATE; nothing was created" >&2; exit 4; }
     NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   fi
 fi
 
-N_RES=0; N_CREATE=0; N_REC=0; N_SKIP=0; N_CREATED=0; N_EXISTS=0; N_PEND=0; N_FAIL=0
+# The dry-run prints the rows in catalog order. Apply works in 2 passes, each in
+# catalog order: the d1, kv and r2 rows first, then every other row, because a
+# worker binds a database or a namespace that must be in the ledger before it.
+ROW_ORDER=()
+if [ "$MODE" = apply ]; then
+  for i in "${!R_ID[@]}"; do is_storage "${R_PROV[$i]}" "${R_KIND[$i]}" && ROW_ORDER+=("$i"); done
+  for i in "${!R_ID[@]}"; do is_storage "${R_PROV[$i]}" "${R_KIND[$i]}" || ROW_ORDER+=("$i"); done
+else
+  ROW_ORDER=("${!R_ID[@]}")
+fi
+N_RES=0; N_CREATE=0; N_REC=0; N_SKIP=0; N_CREATED=0; N_DEPLOYED=0; N_EXISTS=0; N_PEND=0; N_FAIL=0
 SEC_ORDER=(); SEC_IDS=()   # SEC_IDS[j] is the id list of SEC_ORDER[j]
-for i in "${!R_ID[@]}"; do
+for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
   ft="$(false_term "${R_WHEN[$i]}")"
   if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
   for p in ${targets[@]+"${targets[@]}"}; do
@@ -367,22 +509,25 @@ for i in "${!R_ID[@]}"; do
     elif in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name"; then act=recorded; N_REC=$((N_REC+1))
     elif [ "$MODE" = dry-run ]; then act=create; N_CREATE=$((N_CREATE+1))
     else
-      sl="$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}")"
+      sl="$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}" "$name")"
       if [ "$sl" != apply ]; then act="pending($sl)"; N_PEND=$((N_PEND+1))
       else
-        apply_row "$i" "$name"; act="$ACT"
+        if [ "${R_KIND[$i]}" = worker ]; then apply_worker "$name"; else apply_row "$i" "$name"; fi
+        act="$ACT"
         case "$act" in
-          created) N_CREATED=$((N_CREATED+1)) ;;
-          exists)  N_EXISTS=$((N_EXISTS+1)) ;;
-          *)       N_FAIL=$((N_FAIL+1)) ;;
+          created)  N_CREATED=$((N_CREATED+1)) ;;
+          deployed) N_DEPLOYED=$((N_DEPLOYED+1)) ;;
+          exists)   N_EXISTS=$((N_EXISTS+1)) ;;
+          *)        N_FAIL=$((N_FAIL+1)) ;;
         esac
       fi
     fi
     N_RES=$((N_RES+1))
     echo "RESOURCE ${R_PROV[$i]} ${R_KIND[$i]} $name $act from=${R_FROM[$i]}"
     if [ "$act" = failed ]; then
-      # The run stops at the first failed row. The wrangler output goes to
-      # stderr with the token value replaced, in case a tool printed it.
+      # The run stops at the first failed row. The wrangler output, or the
+      # cause that a worker row found, goes to stderr with the token value
+      # replaced, in case a tool printed it.
       echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; fix the cause and run the same command again" >&2
       tok="${CLOUDFLARE_API_TOKEN:-}"
       [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
@@ -404,7 +549,7 @@ done
 # Apply prints what happened and stops here: the ENV, CAP, SETTING and SECRET
 # lines are plan output, and apply does not act on them yet.
 if [ "$MODE" = apply ]; then
-  echo "SUMMARY resources=$N_RES created=$N_CREATED exists=$N_EXISTS recorded=$N_REC skipped=$N_SKIP pending=$N_PEND failed=$N_FAIL live_calls=$N_CALLS writes=$N_WRITES"
+  echo "SUMMARY resources=$N_RES created=$N_CREATED deployed=$N_DEPLOYED exists=$N_EXISTS recorded=$N_REC skipped=$N_SKIP pending=$N_PEND failed=$N_FAIL live_calls=$N_CALLS writes=$N_WRITES"
   [ "$N_FAIL" = 0 ] || exit 5
   if [ "$(get SELFHOST_MODEL_AUTH)" = api-key ] || [ "$lock" = claude ]; then
     echo "selfhost-install: --apply does not write SETTING rows yet; write each SETTING row with bin/load-project.sh --claude-auth <mode> [--runner-lock claude] [--fly-app <app>], or on the console Settings > hub > PROJECT ACCOUNTS (cost_ceiling.<project>)" >&2

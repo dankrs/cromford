@@ -11,12 +11,12 @@
 # network: wrangler, fly, flyctl, gh, curl and wget are stubs that must never
 # be called.
 #
-#   A1  clean account: 4 rows created, 4 ledger lines, 11 calls
+#   A1  clean account: 4 rows created, 2 workers deployed, 6 ledger lines, 14 calls
 #   A2  rerun: 0 calls, no token needed, ledger byte-identical
 #   A3  a resource the provider already has is `exists`, with the provider's id
 #   A4  no token, or no npx and no timeout: rc 4 before any output or call
 #   A5  usage: --apply needs --state; --apply with --dry-run is refused
-#   A6  each call had the account id, the token, the state dir as cwd, no stdin
+#   A6  each call had the account id and the token; a storage call ran in the state dir, no stdin
 #   A7  rows of later slices print pending(<slice>) and get no call
 #   A8  the dry-run after an apply differs only in `recorded`; --help names rc 5
 #   F1  a failed row: rc 5, the rows before it stay recorded, the same command resumes
@@ -49,65 +49,8 @@ for t in wrangler fly flyctl gh curl wget; do
   chmod +x "$T/stubs/$t"
 done
 : > "$T/forbidden.log"
-cat > "$T/stubs/npx" <<'STUB'
-#!/bin/bash
-# A fake `npx --yes <spec> <wrangler args...>` over the account in $STUB_CLOUD.
-shift 2
-args="$*"
-tok=unset; [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && tok=set
-printf '%s|acct=%s|token=%s|cwd=%s|stdin=%s\n' "$args" "${CLOUDFLARE_ACCOUNT_ID:-}" "$tok" "$PWD" "$(readlink "/proc/$$/fd/0")" >> "$STUB_LOG"
-C="$STUB_CLOUD"
-if [ -f "$C/npmfail" ]; then echo "npm error code ECONNRESET"; exit 1; fi
-if [ -f "$C/fail" ]; then
-  f=$(head -1 "$C/fail")
-  case "$args" in
-    "$f"*) echo "⛅️ wrangler 4.176.0"; echo "✘ [ERROR] stub failure token=${CLOUDFLARE_API_TOKEN:-}"; exit 1 ;;
-  esac
-fi
-count() { local n=0 f; for f in "$C/$1"/*; do [ -f "$f" ] && n=$((n+1)); done; echo "$n"; }
-json_list() {  # json_list <kind>: the array JSON.stringify(x, null, 2) prints
-  local n i=0 f sep name id
-  n=$(count "$1")
-  if [ "$n" = 0 ]; then echo "[]"; return; fi
-  echo "["
-  for f in "$C/$1"/*; do
-    [ -f "$f" ] || continue
-    i=$((i+1)); sep=","; [ "$i" = "$n" ] && sep=""
-    name="${f##*/}"; id=$(cat "$f")
-    echo "  {"
-    if [ "$1" = d1 ]; then
-      printf '    "name": "%s",\n    "uuid": "%s",\n    "version": "production"\n' "$name" "$id"
-    else
-      printf '    "id": "%s",\n    "title": "%s",\n    "supports_url_encoding": true\n' "$id" "$name"
-    fi
-    echo "  }$sep"
-  done
-  echo "]"
-}
-mk() {  # mk <kind> <name>
-  if [ -e "$C/$1/$2" ]; then echo "✘ [ERROR] already exists"; exit 1; fi
-  : > "$C/$1/$2"
-  if [ "$1" = r2 ]; then echo "$2" > "$C/$1/$2"; else echo "$1-fixture-$(count "$1")" > "$C/$1/$2"; fi
-  echo "✅ created $2"; exit 0
-}
-case "$args" in
-  "d1 list --json")
-    echo "npm warn exec The following package was not found and will be installed: wrangler@4.176.0"
-    json_list d1 ;;
-  "kv namespace list") json_list kv ;;
-  "r2 bucket list")
-    echo "Listing buckets..."
-    for f in "$C/r2"/*; do
-      [ -f "$f" ] || continue
-      printf 'name:           %s\ncreation_date:  2026-01-01T00:00:00.000Z\n\n' "${f##*/}"
-    done ;;
-  "d1 create "*)           mk d1 "${args#d1 create }" ;;
-  "kv namespace create "*) mk kv "${args#kv namespace create }" ;;
-  "r2 bucket create "*)    mk r2 "${args#r2 bucket create }" ;;
-  *) echo "stub: unknown wrangler args: $args"; exit 2 ;;
-esac
-STUB
-chmod +x "$T/stubs/npx"
+. "$(dirname "$0")/lib/selfhost-wrangler-stub.sh" || exit 1
+selfhost_wrangler_stub "$T/stubs"
 export PATH="$T/stubs:$PATH"
 
 # conf <file> [KEY=VAL ...] — the template with blanks filled by made-up values,
@@ -163,17 +106,17 @@ has "RESOURCE cloudflare d1 harness-jobs created from=fixed" && ok || bad "A1 no
 has "RESOURCE cloudflare d1 harness-locks created from=fixed" && ok || bad "A1 no created row for d1 harness-locks"
 has "RESOURCE cloudflare kv harness-watchdog created from=fixed" && ok || bad "A1 no created row for kv harness-watchdog"
 has "RESOURCE cloudflare r2 acme-backup created from=BACKUP_S3_BUCKET" && ok || bad "A1 no created row for r2 acme-backup"
-[ "$(ledger_n)" = 4 ] && ok || bad "A1 ledger has $(ledger_n) lines, want 4"
+[ "$(ledger_n)" = 6 ] && ok || bad "A1 ledger has $(ledger_n) lines, want 6"
 grep -qE $'^cloudflare\td1\tharness-jobs\td1-fixture-1\t[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$ST/ledger.tsv" 2>/dev/null && ok || bad "A1 no ledger line for d1 harness-jobs with the provider id and a UTC time"
 grep -q $'^cloudflare\td1\tharness-locks\td1-fixture-2\t' "$ST/ledger.tsv" 2>/dev/null && ok || bad "A1 no ledger line for d1 harness-locks"
 grep -q $'^cloudflare\tkv\tharness-watchdog\tkv-fixture-1\t' "$ST/ledger.tsv" 2>/dev/null && ok || bad "A1 no ledger line for kv harness-watchdog"
 grep -q $'^cloudflare\tr2\tacme-backup\tacme-backup\t' "$ST/ledger.tsv" 2>/dev/null && ok || bad "A1 no ledger line for r2 acme-backup"
 [ "$(cut -f5 "$ST/ledger.tsv" 2>/dev/null | sort -u | grep -c .)" = 1 ] && ok || bad "A1 the lines of one run do not share one time"
 nres=$(grep -c '^RESOURCE ' <<< "$OUT")
-grep -qxE "SUMMARY resources=$nres created=4 exists=0 recorded=0 skipped=[0-9]+ pending=[0-9]+ failed=0 live_calls=11 writes=4" <<< "$OUT" && ok || bad "A1 summary: $(grep '^SUMMARY' <<< "$OUT")"
+grep -qxE "SUMMARY resources=$nres created=4 deployed=2 exists=0 recorded=0 skipped=[0-9]+ pending=[0-9]+ failed=0 live_calls=14 writes=6" <<< "$OUT" && ok || bad "A1 summary: $(grep '^SUMMARY' <<< "$OUT")"
 [ "$(tail -1 <<< "$OUT" | cut -c1-8)" = "SUMMARY " ] && ok || bad "A1 SUMMARY is not the last line"
 grep -qE '^(ENV|CAP|SETTING|SECRET) ' <<< "$OUT" && bad "A1 apply printed plan lines" || ok
-[ "$(calls_n)" = 11 ] && ok || bad "A1 the stub got $(calls_n) calls, want 11"
+[ "$(calls_n)" = 14 ] && ok || bad "A1 the stub got $(calls_n) calls, want 14"
 cp "$STUB_LOG" "$T/a1.calls"
 
 # ── A2: the rerun ────────────────────────────────────────────────────────────
@@ -182,8 +125,8 @@ OUT=$(bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/a2.err"); R
 [ "$RC" = 0 ] && ok || bad "A2 rerun with no token: rc=$RC ($(cat "$T/a2.err"))"
 [ "$(calls_n)" = 0 ] && ok || bad "A2 the rerun made $(calls_n) calls"
 cmp -s "$ST/ledger.tsv" "$T/a1.ledger" && ok || bad "A2 the rerun changed the ledger"
-[ "$(grep -c ' recorded from=' <<< "$OUT")" = 4 ] && ok || bad "A2 want 4 recorded rows"
-grep -q ' created=0 exists=0 recorded=4 .* failed=0 live_calls=0 writes=0$' <<< "$OUT" && ok || bad "A2 summary: $(grep '^SUMMARY' <<< "$OUT")"
+[ "$(grep -c ' recorded from=' <<< "$OUT")" = 6 ] && ok || bad "A2 want 6 recorded rows"
+grep -q ' created=0 deployed=0 exists=0 recorded=6 .* failed=0 live_calls=0 writes=0$' <<< "$OUT" && ok || bad "A2 summary: $(grep '^SUMMARY' <<< "$OUT")"
 
 # ── A3: the provider already has one ─────────────────────────────────────────
 fresh a3; echo provider-id-7 > "$STUB_CLOUD/d1/harness-locks"; apply
@@ -191,7 +134,7 @@ fresh a3; echo provider-id-7 > "$STUB_CLOUD/d1/harness-locks"; apply
 has "RESOURCE cloudflare d1 harness-locks exists from=fixed" && ok || bad "A3 no exists row"
 grep -q $'^cloudflare\td1\tharness-locks\tprovider-id-7\t' "$ST/ledger.tsv" 2>/dev/null && ok || bad "A3 the ledger does not hold the provider's id"
 grep -q '^d1 create harness-locks|' "$STUB_LOG" && bad "A3 a create was tried for a resource that exists" || ok
-grep -q ' created=3 exists=1 recorded=0 ' <<< "$OUT" && ok || bad "A3 summary: $(grep '^SUMMARY' <<< "$OUT")"
+grep -q ' created=3 deployed=2 exists=1 recorded=0 ' <<< "$OUT" && ok || bad "A3 summary: $(grep '^SUMMARY' <<< "$OUT")"
 
 # ── A4: preflight ────────────────────────────────────────────────────────────
 fresh a4
@@ -222,24 +165,24 @@ OUT=$(bash "$SH" --config "$T/full.conf" --dry-run --apply --state "$T/a5" 2>"$T
 [ ! -e "$T/a5" ] && ok || bad "A5 a usage refusal made the state dir"
 
 # ── A6: how each call was made ───────────────────────────────────────────────
-[ "$(grep -c '|acct=00000000000000000000000000000000|token=set|' "$T/a1.calls")" = 11 ] && ok || bad "A6 not every call had the account id and the token"
-[ "$(grep -c "|cwd=$T/a1/state|stdin=/dev/null\$" "$T/a1.calls")" = 11 ] && ok || bad "A6 not every call ran in the state dir with no stdin: $(sed -n 1p "$T/a1.calls")"
+[ "$(grep -c '|acct=00000000000000000000000000000000|token=set|' "$T/a1.calls")" = 14 ] && ok || bad "A6 not every call had the account id and the token"
+[ "$(grep -c "|cwd=$T/a1/state|stdin=/dev/null\$" "$T/a1.calls")" = 11 ] && ok || bad "A6 not every storage call ran in the state dir with no stdin: $(sed -n 1p "$T/a1.calls")"
 [ "$(sed -n 1p "$T/a1.calls" | cut -d'|' -f1)" = 'd1 list --json' ] && ok || bad "A6 the first call is not the d1 lookup"
 grep -qF "$TOKEN" "$T/a1.calls" "$T/a1.out" "$T/a1.err" "$T/a1/state/ledger.tsv" && bad "A6 the token value was written somewhere" || ok
 
 # ── A7: later slices ─────────────────────────────────────────────────────────
-grep -qx "RESOURCE cloudflare worker harness-jobs pending(C1b) from=fixed" "$T/a1.out" && ok || bad "A7 the jobs worker is not pending(C1b)"
+grep -qx "RESOURCE cloudflare worker harness-jobs pending(C1b2) from=fixed" "$T/a1.out" && ok || bad "A7 the jobs worker is not pending(C1b2)"
 grep -qx "RESOURCE cloudflare pages acme-console pending(C1c) from=CONSOLE_PAGES_PROJECT" "$T/a1.out" && ok || bad "A7 the console is not pending(C1c)"
 grep -qE '^RESOURCE fly app .* pending\(C2\) ' "$T/a1.out" && ok || bad "A7 no fly row is pending(C2)"
 grep -qE '^RESOURCE github .* pending\(C3\) ' "$T/a1.out" && ok || bad "A7 no github row is pending(C3)"
 grep -qE '^RESOURCE .* skip\(' "$T/a1.out" && ok || bad "A7 no row is skipped"
-grep -qvE '^(d1|kv|r2) ' "$T/a1.calls" && bad "A7 a call was made for a later slice" || ok
+grep -qvE '^(d1|kv|r2|deploy)[ |]' "$T/a1.calls" && bad "A7 a call was made for a later slice" || ok
 
 # ── A8: the dry-run after an apply; --help ───────────────────────────────────
 bash "$SH" --config "$T/full.conf" --dry-run 2>/dev/null \
-  | sed -E '/^RESOURCE cloudflare (d1|kv|r2) /s/ create / recorded /; /^SUMMARY /d' > "$T/a8.want"
+  | sed -E '/^RESOURCE cloudflare (d1|kv|r2|worker harness-(locks|watchdog)) /s/ create / recorded /; /^SUMMARY /d' > "$T/a8.want"
 bash "$SH" --config "$T/full.conf" --dry-run --state "$T/a1/state" 2>/dev/null | sed '/^SUMMARY /d' > "$T/a8.got"
-[ -s "$T/a8.want" ] && cmp -s "$T/a8.want" "$T/a8.got" && ok || bad "A8 the dry-run after an apply differs in more than the 4 recorded rows"
+[ -s "$T/a8.want" ] && cmp -s "$T/a8.want" "$T/a8.got" && ok || bad "A8 the dry-run after an apply differs in more than the 6 recorded rows"
 OUT=$(bash "$SH" --help 2>/dev/null)
 grep -q '5 a provider call failed' <<< "$OUT" && ok || bad "A8 --help does not name exit 5"
 
@@ -250,7 +193,7 @@ fresh f1; echo 'kv namespace create' > "$STUB_CLOUD/fail"; apply
 has "RESOURCE cloudflare kv harness-watchdog failed from=fixed" && ok || bad "F1 no failed row"
 grep -q 'acme-backup' <<< "$OUT" && bad "F1 a row after the failure was tried or printed" || ok
 grep -q $'\tkv\t' "$ST/ledger.tsv" && bad "F1 the failed row is in the ledger" || ok
-grep -qE '^SUMMARY .* created=2 exists=0 recorded=0 .* failed=1 live_calls=[0-9]+ writes=2$' <<< "$OUT" && ok || bad "F1 summary: $(grep '^SUMMARY' <<< "$OUT")"
+grep -qE '^SUMMARY .* created=2 deployed=0 exists=0 recorded=0 .* failed=1 live_calls=[0-9]+ writes=2$' <<< "$OUT" && ok || bad "F1 summary: $(grep '^SUMMARY' <<< "$OUT")"
 grep -qF 'selfhost-install: cloudflare kv harness-watchdog: create failed (rc 1); 2 row(s) of this run are in the ledger; fix the cause and run the same command again' <<< "$ERR" && ok || bad "F1 stderr: $ERR"
 
 # ── F2: the token value is nowhere. The stub prints it when it fails, so the
@@ -262,8 +205,8 @@ grep -qF "$TOKEN" "$T/f1.out" "$T/f1.err" && bad "F2 the token value is in the o
 # ── F1 resume: the same command finishes the run ─────────────────────────────
 mv "$STUB_CLOUD/fail" "$STUB_CLOUD/fail.off"; apply
 [ "$RC" = 0 ] && ok || bad "F1 resume rc=$RC ($ERR)"
-[ "$(ledger_n)" = 4 ] && ok || bad "F1 resume: ledger has $(ledger_n) lines, want 4"
-grep -q ' created=2 exists=0 recorded=2 ' <<< "$OUT" && ok || bad "F1 resume summary: $(grep '^SUMMARY' <<< "$OUT")"
+[ "$(ledger_n)" = 6 ] && ok || bad "F1 resume: ledger has $(ledger_n) lines, want 6"
+grep -q ' created=2 deployed=2 exists=0 recorded=2 ' <<< "$OUT" && ok || bad "F1 resume summary: $(grep '^SUMMARY' <<< "$OUT")"
 
 # ── F3: a lookup that fails; no create is tried ──────────────────────────────
 fresh f3; echo 'd1 list' > "$STUB_CLOUD/fail"; apply
@@ -280,18 +223,18 @@ grep -qF 'lookup failed (rc 87)' <<< "$ERR" && ok || bad "F4 stderr does not nam
 
 # ── R1: a ledger with no newline at its end ──────────────────────────────────
 fresh r1; mkdir -p "$ST"; printf 'fly\tapp\told-app\tx\t2026-10-04T00:00:00Z' > "$ST/ledger.tsv"; apply
-[ "$(ledger_n)" = 5 ] && ok || bad "R1 ledger has $(ledger_n) lines, want 5"
+[ "$(ledger_n)" = 7 ] && ok || bad "R1 ledger has $(ledger_n) lines, want 7"
 grep -qx $'fly\tapp\told-app\tx\t2026-10-04T00:00:00Z' "$ST/ledger.tsv" && ok || bad "R1 the hand-written line was glued to a new one"
 
 # ── R2: a state path with a space ────────────────────────────────────────────
 fresh r2; ST="$T/r2/my state"; apply
-[ "$RC" = 0 ] && [ "$(ledger_n)" = 4 ] && ok || bad "R2 a state path with a space: rc=$RC, $(ledger_n) lines ($ERR)"
+[ "$RC" = 0 ] && [ "$(ledger_n)" = 6 ] && ok || bad "R2 a state path with a space: rc=$RC, $(ledger_n) lines ($ERR)"
 
 # ── R3: near-match names at the provider ─────────────────────────────────────
 fresh r3
 echo old-id > "$STUB_CLOUD/d1/harness-jobs-old"; echo x > "$STUB_CLOUD/r2/acme-backup-2"; echo k > "$STUB_CLOUD/kv/harness-watchdog_preview"
 apply
-grep -q ' created=4 exists=0 ' <<< "$OUT" && ok || bad "R3 a near-match name was taken for the resource: $(grep '^SUMMARY' <<< "$OUT")"
+grep -q ' created=4 deployed=2 exists=0 ' <<< "$OUT" && ok || bad "R3 a near-match name was taken for the resource: $(grep '^SUMMARY' <<< "$OUT")"
 grep -q 'old-id' "$ST/ledger.tsv" 2>/dev/null && bad "R3 the ledger holds the id of another database" || ok
 
 # ── R4: the create succeeds and the ledger append fails ──────────────────────
@@ -316,9 +259,9 @@ fresh r6; mkdir -p "$ST"; echo hand-id > "$STUB_CLOUD/d1/harness-jobs"
 printf 'cloudflare\td1\tharness-jobs\thand-id\t2026-10-04T00:00:00Z' > "$ST/ledger.tsv"; apply
 has "RESOURCE cloudflare d1 harness-jobs recorded from=fixed" && ok || bad "R6 a ledger line with no final newline was not read: $(grep 'harness-jobs' <<< "$OUT")"
 [ "$(grep -c $'\td1\tharness-jobs\t' "$ST/ledger.tsv")" = 1 ] && ok || bad "R6 the ledger holds the same resource twice"
-grep -q ' created=3 exists=0 recorded=1 ' <<< "$OUT" && ok || bad "R6 summary: $(grep '^SUMMARY' <<< "$OUT")"
+grep -q ' created=3 deployed=2 exists=0 recorded=1 ' <<< "$OUT" && ok || bad "R6 summary: $(grep '^SUMMARY' <<< "$OUT")"
 fresh r6b; mkdir -p "$ST"
-printf 'cloudflare\td1\tharness-jobs\ta\tt\ncloudflare\td1\tharness-locks\tb\tt\ncloudflare\tkv\tharness-watchdog\tc\tt\ncloudflare\tr2\tacme-backup\tacme-backup\tt' > "$ST/ledger.tsv"
+printf 'cloudflare\td1\tharness-jobs\ta\tt\ncloudflare\td1\tharness-locks\tb\tt\ncloudflare\tkv\tharness-watchdog\tc\tt\ncloudflare\tworker\tharness-locks\tharness-locks\tt\ncloudflare\tworker\tharness-watchdog\tharness-watchdog\tt\ncloudflare\tr2\tacme-backup\tacme-backup\tt' > "$ST/ledger.tsv"
 OUT=$(bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/r6b.err"); RC=$?
 [ "$RC" = 0 ] && [ "$(calls_n)" = 0 ] && ok || bad "R6b a full hand-written ledger still needed a call or a token: rc=$RC $(cat "$T/r6b.err")"
 OUT=$(bash "$SH" --config "$T/full.conf" --dry-run --state "$ST" 2>/dev/null)
