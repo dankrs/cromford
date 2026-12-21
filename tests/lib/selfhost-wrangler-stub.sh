@@ -10,6 +10,9 @@
 # logs one line per call to $STUB_LOG:
 #   <args>|acct=<CLOUDFLARE_ACCOUNT_ID>|token=set/unset|cwd=<dir>|stdin=<target>
 # <args> is one line: newlines and tabs become spaces, cut to 120 characters.
+# `deploy` and `d1 execute` must name their config with --config <file>, as
+# the installer does: wrangler's own search takes a wrangler.json, also one in
+# a parent folder, before a wrangler.jsonc. The stub reads only the named file.
 # The list shapes are the ones wrangler 4.176.0 prints.
 #
 # Failure switches, files in $STUB_CLOUD:
@@ -61,15 +64,21 @@ mk() {  # mk <kind> <name>
   if [ "$1" = r2 ]; then echo "$2" > "$C/$1/$2"; else echo "$1-fixture-$(count "$1")" > "$C/$1/$2"; fi
   echo "✅ created $2"; exit 0
 }
+cfg=""; prev=""
+for a in "$@"; do [ "$prev" = --config ] && cfg="$a"; prev="$a"; done
+need_cfg() {
+  [ -n "$cfg" ] || { echo "✘ [ERROR] stub: the call does not name its config with --config"; exit 1; }
+  [ -f "$cfg" ] || { echo "✘ [ERROR] no config"; exit 1; }
+}
 case "$1 ${2:-}" in
-  "deploy ")
-    [ -f wrangler.jsonc ] || { echo "✘ [ERROR] no config"; exit 1; }
-    name=$(sed -n '/^[[:space:]]*\/\//d; s/^[[:space:]]*"name":[[:space:]]*"\([^"]*\)".*/\1/p' wrangler.jsonc | sed -n 1p)
-    cp wrangler.jsonc "$C/worker/$name.jsonc"
-    cp src/index.js "$C/worker/$name.main"
+  deploy\ *)  # deploy --config <file>
+    need_cfg
+    name=$(sed -n '/^[[:space:]]*\/\//d; s/^[[:space:]]*"name":[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | sed -n 1p)
+    cp "$cfg" "$C/worker/$name.jsonc"
+    cp "$(dirname "$cfg")/src/index.js" "$C/worker/$name.main"
     echo "Uploaded $name"; echo "Current Version ID: stub-version-1"; exit 0 ;;
-  "d1 execute")  # d1 execute <db> --remote --yes --command <sql>
-    [ -f wrangler.jsonc ] || { echo "✘ [ERROR] no config"; exit 1; }
+  "d1 execute")  # d1 execute <db> --remote --yes --command <sql> --config <file>
+    need_cfg
     [ -f "$C/d1/$3" ] || { echo "✘ [ERROR] no such database $3"; exit 1; }
     printf '%s\n' "$7" >> "$C/sql/$3.sql"
     echo "🚣 Executed"; exit 0 ;;

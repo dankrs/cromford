@@ -193,6 +193,11 @@ The token needs 4 account permissions: `D1 Edit`, `Workers KV Storage Edit`,
 environment and never prints it. The machine needs `npx` (Node.js) and GNU
 `timeout`. R2 must be turned on for your account.
 
+The first 3 permissions are proven: a real run created the storage with them.
+The 4th one, `Workers Scripts Edit`, is not yet proven by a real run of this
+installer. Cloudflare's docs name it as the permission that deploys a Worker.
+If a deploy fails on the token, see section 11.
+
 Your account needs a registered workers.dev subdomain before the first apply.
 Register it in the Cloudflare dashboard, under Workers and Pages. With no
 subdomain, the deploy of a worker fails.
@@ -360,6 +365,14 @@ varies. Cause: a key ending in `TOKEN`, `SECRET`, `API_KEY`, `PASSWORD` or
 **`FLY_ORG is blank and the hub or the pool is on Fly`.** Cause:
 `SELFHOST_HUB=fly` or `SELFHOST_POOL=fly` with no Fly org. Fix: set `FLY_ORG`,
 or switch to `SELFHOST_HUB=vm` and `SELFHOST_POOL=local` if you're not using Fly.
+
+**A worker row prints `failed` and the output has an authentication error.**
+Cause: the token lacks a permission that `wrangler deploy` needs. The storage
+rows of the run are already in the ledger, so nothing is lost. Fix: make a
+token from Cloudflare's template `Edit Cloudflare Workers`, add `D1 Edit` to it
+when the template does not hold it, and run the same command again. Cloudflare's
+docs say that the first deploy of a Worker can need more access than a deploy
+of one that exists.
 
 **`--apply needs --state <dir>`, or `--config <file> is required`.** Both exit 2.
 Cause: `--apply` was passed with no `--state`, or `--config` was left off. Fix:

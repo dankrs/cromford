@@ -346,7 +346,10 @@ apply_row() {  # apply_row <row index> <name> — ACT; on `failed`: FAIL_STEP, F
 # A worker row has no lookup. Its steps are safe to run again: the schema
 # statements are IF NOT EXISTS, and a deploy of the same code gives the same
 # worker. The deploy runs in a temp copy of the worker's folder that holds the
-# operator's ids, so no tracked wrangler.jsonc ever changes.
+# operator's ids, so no tracked wrangler.jsonc ever changes. Each call names
+# the copy's wrangler.jsonc with --config: wrangler's own search takes a
+# wrangler.json, also one in a parent of the temp folder, before it, and the
+# config that was checked must be the config that is deployed.
 ledger_id() {  # ledger_id <provider> <kind> <name> — the id of its last ledger line, or nothing
   [ -r "$STATE/ledger.tsv" ] || return 0
   awk -F'\t' -v p="$1" -v k="$2" -v n="$3" '
@@ -388,14 +391,20 @@ cfg_write() {
 # cfg_check <file> <account id> <d1 id> <kv id> — rc 0 when every uncommented
 # "account_id", "database_id" and "id" value is the operator's, and each id the
 # worker needs is there. It compares with the operator's values and does not
-# look for zeros: a placeholder is not always all zeros.
+# look for zeros: a placeholder is not always all zeros. A key whose value is
+# not on the same line is refused.
 cfg_check() {
   awk -v acct="$2" -v did="$3" -v kid="$4" '
     function chk(line, key, want,   i, k, rest, v) {
       rest = line
       while ((i = index(rest, "\"" key "\"")) > 0) {
         rest = substr(rest, i + length(key) + 2)
-        if (match(rest, /^[[:space:]]*:[[:space:]]*"/) == 0) continue
+        if (match(rest, /^[[:space:]]*:[[:space:]]*"/) == 0) {
+          # The key with its value on the next line: the write did not reach
+          # it and this check cannot read it, so the config is refused.
+          if (rest ~ /^[[:space:]]*(:|$)/) bad = 1
+          continue
+        }
         rest = substr(rest, RLENGTH + 1)
         k = index(rest, "\""); if (!k) { bad = 1; return }
         v = substr(rest, 1, k - 1); seen[key]++
@@ -437,18 +446,20 @@ apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
   cfg_write "$dir/wrangler.jsonc" "$acct" "$W_D1" "$d1id" "$kvid" || return
   cfg_check "$dir/wrangler.jsonc" "$acct" "$d1id" "$kvid" || return
   CF_OUT=""
-  if [ -f "$dir/schema.sql" ]; then
+  if [ -n "$W_D1" ]; then
+    # A worker that binds a database is never deployed before its tables.
     FAIL_STEP=schema
+    [ -f "$dir/schema.sql" ] || { CF_OUT="$name binds the database $W_D1 and its folder has no schema.sql"; return; }
     while IFS= read -r -d '' s; do st+=("$s"); done < <(d1_schema_statements "$dir/schema.sql")
     [ "${#st[@]}" -gt 0 ] || { CF_OUT="schema.sql of $name reads as 0 statements"; return; }
     while read -r first last; do
       sql=""; i="$first"
       while [ "$i" -le "$last" ]; do sql+="${st[$i]}"$'\n'; i=$((i+1)); done
-      cf_call_in "$dir" 120 d1 execute "$W_D1" --remote --yes --command "$sql" || { FAIL_RC=$?; return; }
+      cf_call_in "$dir" 120 d1 execute "$W_D1" --remote --yes --command "$sql" --config "$dir/wrangler.jsonc" || { FAIL_RC=$?; return; }
     done < <(printf '%s\0' ${st[@]+"${st[@]}"} | d1_chunk_bounds)
   fi
   FAIL_STEP=deploy
-  cf_call_in "$dir" 300 deploy || { FAIL_RC=$?; return; }
+  cf_call_in "$dir" 300 deploy --config "$dir/wrangler.jsonc" || { FAIL_RC=$?; return; }
   # The worker is deployed now. When this append fails, the next run deploys
   # it again and records it.
   ledger_add cloudflare worker "$name" "$name" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return; }

@@ -60,8 +60,17 @@ account.
 - `wrangler d1 execute <name> --remote --yes --command <sql>` is the form
   `bin/harness-sync.sh` uses on the hub.
 - Cloudflare's token permission page names `Workers Scripts Edit` as write
-  access to Workers scripts. No Cloudflare page read for this slice says which
-  permissions `wrangler deploy` needs. The first real run is the proof.
+  access to Workers scripts. Cloudflare's page for Wrangler in CI tells the
+  reader to make the token from the template `Edit Cloudflare Workers`. Its
+  Workers authorization page lists a role per command: `Editor` to deploy a
+  Worker that exists, `Admin` at the Workers product scope to create one. No
+  page read for this slice maps those roles to the 4 token permissions the
+  guide names. The first real run, on an account that has neither worker, is
+  the proof.
+- Wrangler looks for `wrangler.json`, then `wrangler.jsonc`, then
+  `wrangler.toml`, also in the parent folders. A `--config <file>` is used as
+  given and skips that search. Apply passes `--config` on the schema call and
+  on the deploy.
 
 ## Known limits
 
@@ -77,7 +86,10 @@ account.
 - A worker that the ledger lists is not deployed again. A change to its source
   needs a deploy by hand.
 - The config edit needs each binding on 1 line, as the 2 files are today. A
-  layout change gives a failed row at step `config`, never a wrong deploy.
+  binding on several lines, or a key with its value on the next line, gives a
+  failed row at step `config`. The check reads `//` comments only. It does not
+  read `/* */` comments.
+- A worker that binds a database and has no `schema.sql` is not deployed.
 - The bash 3.2 lint covers the installer's text only, not `bin/lib/d1-schema.sh`
   or `bin/lib/wrangler-run.sh`.
 - The wrangler version is not pinned.

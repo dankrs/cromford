@@ -16,12 +16,13 @@
 #   W4  rerun: 0 calls, no token needed, ledger byte-identical
 #   W5  the copy is the worker folder as it is on disk
 #   W6  an exported CLOUDFLARE_ACCOUNT_ID of another project is never used
-#   W7  each deploy ran in its own copy, with the token and no stdin
+#   W7  each deploy ran in its own copy and named that copy's config, with the token and no stdin
 #   W8  the tree has no .git, and git is never called
 #   X1  a deploy fails: rc 5, the rows before it stay, the token is masked, the same command resumes
 #   X2  the schema call fails: no deploy for that worker
-#   X3  a schema.sql that reads as 0 statements stops the row before any call
+#   X3  a schema.sql that is absent or reads as 0 statements stops the row before any call
 #   X4  a config that keeps an id that is not the operator's is never deployed
+#       (a second binding, an id on a line of its own, a key and its value on 2 lines)
 #   X5  the deploy works and the ledger append fails: the next run deploys again and records it
 #   X6  spaces in the tree path, the state path and the temp path
 #   X7  a worker whose namespace is not in the ledger stops before any call
@@ -122,7 +123,7 @@ nres=$(grep -c '^RESOURCE ' <<< "$OUT")
 grep -qxE "SUMMARY resources=$nres created=4 deployed=2 exists=0 recorded=0 skipped=[0-9]+ pending=[0-9]+ failed=0 live_calls=14 writes=6" <<< "$OUT" && ok || bad "W1 summary: $(grep '^SUMMARY' <<< "$OUT")"
 [ "$(grep '^RESOURCE ' <<< "$OUT" | sed -n '1,4p' | awk '{print $3}' | tr '\n' ' ')" = "d1 d1 kv r2 " ] && ok || bad "W1 the 4 storage rows are not the first 4 RESOURCE lines: $(grep '^RESOURCE ' <<< "$OUT" | sed -n '1,4p' | awk '{print $3}' | tr '\n' ' ')"
 [ "$(grep '^RESOURCE cloudflare worker ' <<< "$OUT" | awk '{print $4}' | tr '\n' ' ')" = "harness-jobs harness-locks harness-watchdog " ] && ok || bad "W1 the worker rows are not in catalog order"
-[ "$(tail -3 "$STUB_LOG" | cut -d'|' -f1 | cut -c1-24 | tr '\n' ';')" = "d1 execute harness-locks;deploy;deploy;" ] && ok || bad "W1 the last 3 calls are not the locks schema, the locks deploy, the watchdog deploy: $(tail -3 "$STUB_LOG" | cut -d'|' -f1 | cut -c1-24 | tr '\n' ';')"
+[ "$(tail -3 "$STUB_LOG" | cut -d'|' -f1 | sed 's/ --.*//' | tr '\n' ';')" = "d1 execute harness-locks;deploy;deploy;" ] && ok || bad "W1 the last 3 calls are not the locks schema, the locks deploy, the watchdog deploy: $(tail -3 "$STUB_LOG" | cut -d'|' -f1 | cut -c1-24 | tr '\n' ';')"
 
 # ── W2: what wrangler saw ────────────────────────────────────────────────────
 grep -q '"database_id": "d1-fixture-2"' "$STUB_CLOUD/worker/harness-locks.jsonc" 2>/dev/null && ok || bad "W2 the locks config does not hold the ledger's database id"
@@ -142,8 +143,12 @@ case "$wdir" in "$T/tmp/selfhost-install."*) ok ;; *) bad "W3 the copy is not un
 [ ! -e "${wdir%/*}" ] && ok || bad "W3 the temp folder is still there: ${wdir%/*}"
 
 # ── W7: how each deploy was made ─────────────────────────────────────────────
-grep -qE "^deploy\|acct=$ACCT\|token=set\|cwd=.*/harness-locks\|stdin=/dev/null\$" "$STUB_LOG" && ok || bad "W7 the locks deploy: $(grep '^deploy|' "$STUB_LOG" | sed -n 1p)"
-grep -qE "^deploy\|acct=$ACCT\|token=set\|cwd=.*/harness-watchdog\|stdin=/dev/null\$" "$STUB_LOG" && ok || bad "W7 the watchdog deploy: $(grep '^deploy|' "$STUB_LOG" | sed -n 2p)"
+grep -qE "^deploy [^|]*\|acct=$ACCT\|token=set\|cwd=[^|]*/harness-locks\|stdin=/dev/null\$" "$STUB_LOG" && ok || bad "W7 the locks deploy: $(grep '^deploy ' "$STUB_LOG" | sed -n 1p)"
+grep -qE "^deploy [^|]*\|acct=$ACCT\|token=set\|cwd=[^|]*/harness-watchdog\|stdin=/dev/null\$" "$STUB_LOG" && ok || bad "W7 the watchdog deploy: $(grep '^deploy ' "$STUB_LOG" | sed -n 2p)"
+# Each deploy names the config of its own copy. Wrangler's own search would
+# take a wrangler.json, also one in a parent of the temp folder, before it.
+named=$(awk -F'|' '$1 ~ /^deploy / { c = $4; sub(/^cwd=/, "", c); if ($1 == "deploy --config " c "/wrangler.jsonc") n++ } END { print n + 0 }' "$STUB_LOG")
+[ "$named" = 2 ] && ok || bad "W7 $named of 2 deploys named the config of their own copy: $(grep '^deploy' "$STUB_LOG" | cut -d'|' -f1 | tr '\n' ';')"
 grep -qE "^d1 execute harness-locks --remote --yes --command .*\|cwd=.*/harness-locks\|stdin=/dev/null\$" "$STUB_LOG" && ok || bad "W7 the schema call: $(grep '^d1 execute' "$STUB_LOG")"
 grep -qF "$TOKEN" "$STUB_LOG" "$T/w1.out" "$T/w1.err" "$ST/ledger.tsv" && bad "W7 the token value was written somewhere" || ok
 
@@ -201,7 +206,7 @@ grep -q ' created=0 deployed=1 exists=0 recorded=5 ' <<< "$OUT" && ok || bad "X1
 fresh x2; echo 'd1 execute harness-locks' > "$STUB_CLOUD/fail"; apply
 [ "$RC" = 5 ] && ok || bad "X2 rc=$RC, want 5"
 [ "$(ledger_n)" = 4 ] && ok || bad "X2 ledger has $(ledger_n) lines, want 4"
-grep -q '^deploy|' "$STUB_LOG" && bad "X2 a worker was deployed after its schema failed" || ok
+grep -q '^deploy ' "$STUB_LOG" && bad "X2 a worker was deployed after its schema failed" || ok
 grep -qF 'cloudflare worker harness-locks: schema failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "X2 stderr: $ERR"
 no_temp && ok || bad "X2 the temp folder is still there"
 
@@ -212,6 +217,14 @@ cp "$T/tree.orig/locks-worker/schema.sql" "$TREE/locks-worker/schema.sql"
 grep -qF 'cloudflare worker harness-locks: schema failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "X3 stderr: $ERR"
 grep -qxF '  schema.sql of harness-locks reads as 0 statements' <<< "$ERR" && ok || bad "X3 no detail line: $ERR"
 [ "$(calls_n)" = 11 ] && ok || bad "X3 the stub got $(calls_n) calls, want the 11 storage calls only"
+# X3b: the worker binds a database and its folder has no schema.sql
+fresh x3b; rm "$TREE/locks-worker/schema.sql"; apply
+cp "$T/tree.orig/locks-worker/schema.sql" "$TREE/locks-worker/schema.sql"
+[ "$RC" = 5 ] && ok || bad "X3b rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-locks: schema failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "X3b stderr: $ERR"
+grep -qxF '  harness-locks binds the database harness-locks and its folder has no schema.sql' <<< "$ERR" && ok || bad "X3b no detail line: $ERR"
+[ "$(calls_n)" = 11 ] && ok || bad "X3b the stub got $(calls_n) calls, want the 11 storage calls only"
+grep -q $'\tworker\tharness-locks\t' "$ST/ledger.tsv" && bad "X3b a worker with no tables is in the ledger" || ok
 
 # ── X4: a config that keeps an id that is not the operator's ─────────────────
 fresh x4
@@ -224,7 +237,7 @@ cp "$T/tree.orig/worker/watchdog/wrangler.jsonc" "$TREE/worker/watchdog/wrangler
 grep -qF 'cloudflare worker harness-watchdog: config failed (rc 1); 5 row(s)' <<< "$ERR" && ok || bad "X4 stderr: $ERR"
 grep -qxF "  wrangler.jsonc of harness-watchdog holds an account, database or namespace id that is not the operator's" <<< "$ERR" && ok || bad "X4 no detail line: $ERR"
 has "RESOURCE cloudflare worker harness-locks deployed from=fixed" && ok || bad "X4 the locks worker is not deployed"
-grep -q '^deploy|.*/harness-watchdog|' "$STUB_LOG" && bad "X4 a config with a foreign id was deployed" || ok
+grep -q '^deploy .*|cwd=[^|]*/harness-watchdog|' "$STUB_LOG" && bad "X4 a config with a foreign id was deployed" || ok
 [ ! -e "$STUB_CLOUD/worker/harness-watchdog.jsonc" ] && ok || bad "X4 the fake account holds a watchdog worker"
 # X4b: the database id is on a line of its own, so the write does not reach it
 fresh x4b
@@ -235,6 +248,15 @@ cp "$T/tree.orig/locks-worker/wrangler.jsonc" "$TREE/locks-worker/wrangler.jsonc
 [ "$RC" = 5 ] && ok || bad "X4b rc=$RC, want 5"
 grep -qF 'cloudflare worker harness-locks: config failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "X4b stderr: $ERR"
 grep -qE '^(d1 execute|deploy)' "$STUB_LOG" && bad "X4b a call was made with a config that holds the placeholder id" || ok
+# X4c: a key and its value are on 2 lines, so neither the write nor a check of 1 line sees the id
+fresh x4c
+sed 's|^  "account_id": \(".*\)$|  "account_id":\n    \1|' "$T/tree.orig/worker/watchdog/wrangler.jsonc" > "$TREE/worker/watchdog/wrangler.jsonc"
+[ "$(grep -c '^  "account_id":$' "$TREE/worker/watchdog/wrangler.jsonc")" = 1 ] && ok || bad "X4c setup: the account id is not on a line of its own"
+apply
+cp "$T/tree.orig/worker/watchdog/wrangler.jsonc" "$TREE/worker/watchdog/wrangler.jsonc"
+[ "$RC" = 5 ] && ok || bad "X4c rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-watchdog: config failed (rc 1); 5 row(s)' <<< "$ERR" && ok || bad "X4c stderr: $ERR"
+grep -q '^deploy .*|cwd=[^|]*/harness-watchdog|' "$STUB_LOG" && bad "X4c a config that keeps the tracked account id was deployed" || ok
 
 # ── X5: the deploy works and the ledger append fails ─────────────────────────
 if [ "$(id -u)" = 0 ]; then
@@ -247,7 +269,7 @@ else
   chmod a-w "$ST/ledger.tsv"; apply
   [ "$RC" = 5 ] && ok || bad "X5 rc=$RC, want 5"
   grep -qF 'cloudflare worker harness-locks: ledger write failed' <<< "$ERR" && ok || bad "X5 stderr: $ERR"
-  [ "$(grep -c '^d1 execute ' "$STUB_LOG")" = 1 ] && [ "$(grep -c '^deploy|' "$STUB_LOG")" = 1 ] && ok || bad "X5 want 1 schema call and 1 deploy, got: $(cut -d'|' -f1 "$STUB_LOG" | cut -c1-24 | tr '\n' ';')"
+  [ "$(grep -c '^d1 execute ' "$STUB_LOG")" = 1 ] && [ "$(grep -c '^deploy ' "$STUB_LOG")" = 1 ] && ok || bad "X5 want 1 schema call and 1 deploy, got: $(cut -d'|' -f1 "$STUB_LOG" | cut -c1-24 | tr '\n' ';')"
   [ "$(ledger_n)" = 4 ] && ok || bad "X5 ledger has $(ledger_n) lines, want 4"
   grep -q '"database_id": "d1-b"' "$STUB_CLOUD/worker/harness-locks.jsonc" 2>/dev/null && ok || bad "X5 the deployed config does not hold the ledger's id"
   chmod u+w "$ST/ledger.tsv"; apply
@@ -262,7 +284,7 @@ cp -R "$T/tree.orig" "$T/my tree"; mkdir -p "$T/my tmp"
 OUT=$(TMPDIR="$T/my tmp" CLOUDFLARE_API_TOKEN="$TOKEN" bash "$T/my tree/bin/selfhost-install.sh" --config "$T/full.conf" --apply --state "$ST" 2>"$T/x6.err"); RC=$?
 [ "$RC" = 0 ] && ok || bad "X6 rc=$RC ($(cat "$T/x6.err"))"
 [ "$(ledger_n)" = 6 ] && ok || bad "X6 ledger has $(ledger_n) lines, want 6"
-grep -q "^deploy|.*|cwd=$T/my tmp/selfhost-install\.[^/]*/harness-watchdog|" "$STUB_LOG" && ok || bad "X6 the deploy did not run under the temp path with a space: $(grep '^deploy|' "$STUB_LOG" | tail -1)"
+grep -q "^deploy .*|cwd=$T/my tmp/selfhost-install\.[^/]*/harness-watchdog|" "$STUB_LOG" && ok || bad "X6 the deploy did not run under the temp path with a space: $(grep '^deploy ' "$STUB_LOG" | tail -1)"
 ! ls -d "$T/my tmp"/selfhost-install.* >/dev/null 2>&1 && ok || bad "X6 the temp folder is still there"
 
 # ── X7: the namespace of the watchdog is not in the ledger ───────────────────
@@ -273,14 +295,14 @@ OUT=$(SELFHOST_CATALOG="$T/x7.catalog.tsv" CLOUDFLARE_API_TOKEN="$TOKEN" bash "$
 grep -qF 'cloudflare worker harness-watchdog: ids failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "X7 stderr: $ERR"
 grep -qxF '  needs cloudflare kv harness-watchdog, which is not in the ledger' <<< "$ERR" && ok || bad "X7 no detail line: $ERR"
 has "RESOURCE cloudflare worker harness-locks deployed from=fixed" && ok || bad "X7 the locks worker is not deployed"
-[ "$(grep -c '^deploy|' "$STUB_LOG")" = 1 ] && ok || bad "X7 want 1 deploy (the locks worker), got $(grep -c '^deploy|' "$STUB_LOG")"
+[ "$(grep -c '^deploy ' "$STUB_LOG")" = 1 ] && ok || bad "X7 want 1 deploy (the locks worker), got $(grep -c '^deploy ' "$STUB_LOG")"
 
 # ── X8: a hand-written ledger line for a worker ──────────────────────────────
 fresh x8; mkdir -p "$ST"
 printf 'cloudflare\tworker\tharness-locks\tharness-locks\t2026-10-04T00:00:00Z\n' > "$ST/ledger.tsv"; apply
 [ "$RC" = 0 ] && ok || bad "X8 rc=$RC ($ERR)"
 has "RESOURCE cloudflare worker harness-locks recorded from=fixed" && ok || bad "X8 the locks worker is not recorded"
-grep -qE '^d1 execute|^deploy\|.*/harness-locks\|' "$STUB_LOG" && bad "X8 a call was made for a recorded worker" || ok
+grep -qE '^d1 execute|^deploy .*\|cwd=[^|]*/harness-locks\|' "$STUB_LOG" && bad "X8 a call was made for a recorded worker" || ok
 [ "$(calls_n)" = 12 ] && ok || bad "X8 the stub got $(calls_n) calls, want 11 storage calls and 1 deploy"
 
 # ── DOC: what the operator guide says ────────────────────────────────────────
@@ -288,6 +310,8 @@ G="$REPO/docs/SELF-HOST.md"
 grep -qF 'Workers Scripts Edit' "$G" && ok || bad "DOC the guide does not name the Workers Scripts Edit permission"
 grep -qF 'workers.dev subdomain' "$G" && ok || bad "DOC the guide does not name the workers.dev subdomain"
 grep -qF '`deployed`' "$G" && ok || bad "DOC the guide does not name the deployed action"
+grep -qF 'not yet proven by a real run' "$G" && ok || bad "DOC the guide states the 4th permission as a proven fact"
+grep -qF 'authentication error' "$G" && ok || bad "DOC the guide has no line for a deploy that fails on the token's permissions"
 grep -qF 'harness-locks' "$G" && grep -qF 'harness-watchdog' "$G" && ok || bad "DOC the guide does not name the 2 workers"
 stale=$(grep -nE -- 'creates the Cloudflare storage only|pending\(C1b\)[^2]' "$REPO/env-templates/selfhost.conf.example" \
   "$REPO/catalog/selfhost/resources.tsv" "$G" "$REPO/docs/quickstart.md" "$REPO/docs/guide/01-quickstart.md" "$REPO/README.md")
