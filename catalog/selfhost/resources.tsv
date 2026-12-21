@@ -1,6 +1,6 @@
 # catalog/selfhost/resources.tsv — BH-4081: every resource a self-host install
 # creates in the operator's OWN accounts. Read by bin/selfhost-install.sh, which
-# prints the plan from it (dry-run). --apply creates its d1, kv and r2 rows (C1a).
+# prints the plan from it (dry-run). --apply builds its d1, kv, r2 and 2 worker rows.
 #
 # Columns, TAB-separated, '#' lines and blank lines ignored:
 #   id        unique row id; named on SECRET needed-by= lines

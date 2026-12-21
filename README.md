@@ -87,7 +87,7 @@ bin/selfhost-install.sh --config selfhost.conf --dry-run
 
 The dry-run prints every resource, env line, spend cap and secret name, and
 creates nothing. The installer's `--apply` step creates the Cloudflare storage
-only, so the other resources are still built by hand. [docs/SELF-HOST.md](docs/SELF-HOST.md) walks through
+and 2 of the 3 workers, so the other resources are still built by hand. [docs/SELF-HOST.md](docs/SELF-HOST.md) walks through
 every setting, the caps, upgrades and the common failures.
 <!-- selfhost:end -->
 

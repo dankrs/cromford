@@ -3,9 +3,9 @@
 # harness in the operator's OWN accounts (Cloudflare workers + D1 + console, a
 # hub and build pool on Fly or a VM, GitHub App or PAT, model auth, optional
 # Telegram/Slack). The dry-run reads the settings, validates them, and prints
-# the plan. It makes no network call and writes nothing. --apply (slice C1a)
-# creates the Cloudflare storage rows only: the two D1 databases, the watchdog
-# KV namespace and the R2 bucket. Every other row prints `pending(<slice>)` and
+# the plan. It makes no network call and writes nothing. --apply creates the
+# Cloudflare storage rows (2 D1 databases, the watchdog KV namespace, the R2
+# bucket) and deploys 2 workers. Every other row prints `pending(<slice>)` and
 # is still built by hand. The SETTING rows are written by bin/load-project.sh
 # --claude-auth/--runner-lock and by the console screen Settings > hub >
 # PROJECT ACCOUNTS.

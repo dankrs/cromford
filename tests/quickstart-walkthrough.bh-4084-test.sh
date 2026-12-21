@@ -108,7 +108,7 @@ plan() {
     while [ "$prev" -lt "$step" ]; do
       prev=$((prev+1))
       case "$prev" in
-        5) printf 'HAND\tstep 5: create the resources by hand (--apply creates the Cloudflare storage only)\n' ;;
+        5) printf 'HAND\tstep 5: create the resources by hand (--apply creates the Cloudflare storage and 2 workers)\n' ;;
         6) printf 'HAND\tstep 6: GitHub Issues is the default board (no command)\n' ;;
         8) enroll "$docs/onboarding-a-repo.md" | sed 's/^/CMD\t/' ;;
       esac >> "$out"

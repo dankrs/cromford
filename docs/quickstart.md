@@ -5,9 +5,9 @@ It's the short version. The [deployment guide](SELF-HOST.md) has the detail,
 and this page links to it instead of repeating it.
 
 One thing first. `bin/selfhost-install.sh` plans your install, but the step
-that creates the resources (`--apply`) creates the Cloudflare storage only: the
-D1 databases, the KV namespace and the R2 bucket. So you check your settings
-with the dry-run, then create the other resources by hand.
+that creates the resources (`--apply`) creates the Cloudflare storage and 2 of
+the 3 workers. So you check your settings with the dry-run, then create the
+other resources by hand.
 
 ## What you need
 

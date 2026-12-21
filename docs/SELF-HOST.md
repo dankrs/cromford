@@ -14,9 +14,10 @@ them, and prints every resource, env line, spend cap and secret name the
 install needs. The dry-run makes no network call and writes nothing.
 
 The step that creates resources (`--apply`) is built for the Cloudflare
-storage only: the 2 D1 databases, the watchdog KV namespace and the R2 bucket.
-It does not create the workers, the console, the hub, the build pool, or the
-GitHub, model and chat connections yet.
+storage and 2 of the 3 workers: the 2 D1 databases, the watchdog KV namespace,
+the R2 bucket, and the `harness-locks` and `harness-watchdog` workers. It does
+not create the `harness-jobs` worker, the console, the hub, the build pool, or
+the GitHub, model and chat connections yet.
 
 So the dry-run is how you prove your settings are complete. Creating the
 other resources is still done by hand, and
@@ -180,27 +181,41 @@ is malformed.
 
 ## 5. Install
 
-`--apply` creates the Cloudflare storage rows of your plan: the D1 databases
-`harness-jobs` and `harness-locks`, the KV namespace `harness-watchdog` and
-your R2 backup bucket. Every other row is still built by hand from your
-dry-run plan, following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md). The plan
-gives you the exact names, env lines and secret names to use.
+`--apply` creates the Cloudflare storage rows of your plan and deploys 2 of
+the 3 workers. Every other row is still built by hand from your dry-run plan,
+following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md). The plan gives you the
+exact names, env lines and secret names to use.
 
 Put a Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN`.
-The token needs 3 account permissions: `D1 Edit`, `Workers KV Storage Edit`
-and `Workers R2 Storage Edit`. Do not put it in `selfhost.conf` or in any
-other file. The installer reads it from the environment and never prints it.
-The machine needs `npx` (Node.js) and GNU `timeout`. R2 must be turned on for
-your account.
+The token needs 4 account permissions: `D1 Edit`, `Workers KV Storage Edit`,
+`Workers R2 Storage Edit` and `Workers Scripts Edit`. Do not put it in
+`selfhost.conf` or in any other file. The installer reads it from the
+environment and never prints it. The machine needs `npx` (Node.js) and GNU
+`timeout`. R2 must be turned on for your account.
+
+Your account needs a registered workers.dev subdomain before the first apply.
+Register it in the Cloudflare dashboard, under Workers and Pages. With no
+subdomain, the deploy of a worker fails.
 
 ```bash
 bin/selfhost-install.sh --config selfhost.conf --apply --state <state-dir>
 ```
 
-Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The action says
-what happened to the row:
+Apply works in 2 steps. First it creates the storage: the D1 databases
+`harness-jobs` and `harness-locks`, the KV namespace `harness-watchdog` and
+your R2 backup bucket. Then it deploys the workers `harness-locks` and
+`harness-watchdog`. For each worker it copies the worker's folder, as it is on
+your disk, to a temp folder. It writes your account id and the ids from the
+ledger into the copy's `wrangler.jsonc`. It sends the worker's `schema.sql` to
+its D1 database when the worker has one. Then it deploys from the copy. It
+changes no tracked file, and it deletes the temp folder when it ends.
+
+Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The storage rows
+print first. The action says what happened to the row:
 
 - `created`: this run created it.
+- `deployed`: this run deployed the worker. If your account already had a
+  worker with the same name, the deploy replaced its code and bindings.
 - `exists`: your account already had it. Apply did not change it.
 - `recorded`: your ledger already had it. Apply made no call for it.
 - `skip(<term>)`: a setting turns the row off.
@@ -209,18 +224,25 @@ what happened to the row:
 - `failed`: a Cloudflare call or the ledger write failed. Apply stops at this
   row and prints the cause.
 
-Apply appends one line to `<state-dir>/ledger.tsv` for each `created` and
-`exists` row, as soon as Cloudflare confirms it. It never changes or removes a
-line. Keep the state dir. Its ledger holds the D1 database ids and the KV
-namespace id that the workers' wrangler configs need.
+Apply appends one line to `<state-dir>/ledger.tsv` for each `created`,
+`deployed` and `exists` row, as soon as Cloudflare confirms it. It never
+changes or removes a line. Keep the state dir. Its ledger holds the D1
+database ids and the KV namespace id that the workers' wrangler configs need.
+The id of a worker's line is the worker's name.
 
 A second run with the same command makes 0 calls and needs no token. If a run
 fails, fix the cause and run the same command again. It continues from the
-failed row.
+failed row. A worker that the ledger lists is not deployed again, so a later
+change to its source needs a deploy by hand.
+
+Apply sets no worker secret yet. Until you set them by hand, the locks worker
+accepts no token, and the watchdog's timer does nothing for a box that never
+pinged. Your dry-run plan names the secrets of each worker. The `harness-jobs`
+worker is still deployed by hand. Its row prints `pending(C1b2)`.
 
 Apply does not write the `ENV`, `CAP` or `SETTING` lines of your plan yet.
 
-Exit codes of `--apply`: 0 means every storage row is done, 4 means it refused
+Exit codes of `--apply`: 0 means every row that apply builds is done, 4 means it refused
 before any call (no token, no `npx`, no `timeout`, or the state path is a
 file), 5 means a row failed. Codes 1, 2 and 3 mean the same as in section 4.
 
@@ -307,8 +329,8 @@ bin/selfhost-install.sh --config selfhost.conf --dry-run
 ## 10. Uninstall
 
 The dry-run created nothing, so there's nothing to undo from it. `--apply`
-created the Cloudflare storage rows, and `<state-dir>/ledger.tsv` lists each
-one with its id. For resources you built by hand, the table in section 2 is
+created the Cloudflare storage rows and the workers `harness-locks` and
+`harness-watchdog`, and `<state-dir>/ledger.tsv` lists each one with its id. For resources you built by hand, the table in section 2 is
 the list to delete, filtered by your settings (your dry-run's `RESOURCE` lines
 show exactly which apply to you). Remove them in each provider's dashboard or
 CLI, then delete the secrets under `/etc/harness/env/` on each box. This page

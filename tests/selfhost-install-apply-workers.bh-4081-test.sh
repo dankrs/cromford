@@ -26,6 +26,7 @@
 #   X6  spaces in the tree path, the state path and the temp path
 #   X7  a worker whose namespace is not in the ledger stops before any call
 #   X8  a hand-written ledger line for a worker gives `recorded`
+#   DOC the operator guide names the 4th permission, the subdomain and the new action
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-install-apply-workers.bh-4081-test.sh
 set -uo pipefail
@@ -37,7 +38,12 @@ ok()  { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 TOKEN=fixture-do-not-ship-cf-token
-ACCT=0123456789abcdef0123456789abcdef
+# The ids are made here and not written out: tests/no-client-identifiers-test.sh
+# refuses a 32-hex literal that is not all zeros, and a fixture of all zeros
+# is the placeholder of the tracked configs, so it would prove nothing.
+ACCT=$(printf 'a1%.0s' $(seq 1 16))        # the account id of the settings
+OTHER_ACCT=$(printf 'f%.0s' $(seq 1 32))   # an account id of another project
+OTHER_KV=$(printf 'fe%.0s' $(seq 1 16))    # a namespace id that is not the operator's
 
 # ── the scratch tree: the script, its libs, the catalog and the two workers ──
 TREE="$T/tree"
@@ -156,12 +162,12 @@ cp "$REPO/locks-worker/src/index.js" "$TREE/locks-worker/src/index.js"
 
 # ── W6: an exported account id of another project ────────────────────────────
 fresh w6
-export CLOUDFLARE_ACCOUNT_ID=ffffffffffffffffffffffffffffffff
+export CLOUDFLARE_ACCOUNT_ID="$OTHER_ACCT"
 apply
 unset CLOUDFLARE_ACCOUNT_ID
 [ "$RC" = 0 ] && ok || bad "W6 rc=$RC ($ERR)"
 [ "$(grep -c "|acct=$ACCT|" "$STUB_LOG")" = 14 ] && ok || bad "W6 $(grep -c "|acct=$ACCT|" "$STUB_LOG") of $(calls_n) calls carried the account id of the settings"
-grep -q 'ffffffffffffffffffffffffffffffff' "$STUB_LOG" "$STUB_CLOUD"/worker/*.jsonc 2>/dev/null && bad "W6 the exported account id reached wrangler" || ok
+grep -q "$OTHER_ACCT" "$STUB_LOG" "$STUB_CLOUD"/worker/*.jsonc 2>/dev/null && bad "W6 the exported account id reached wrangler" || ok
 
 # ── W8: no git ───────────────────────────────────────────────────────────────
 [ ! -e "$TREE/.git" ] && ok || bad "W8 the scratch tree has a .git"
@@ -207,9 +213,9 @@ grep -qxF '  schema.sql of harness-locks reads as 0 statements' <<< "$ERR" && ok
 
 # ── X4: a config that keeps an id that is not the operator's ─────────────────
 fresh x4
-sed 's|^\(  "kv_namespaces": \[\)$|\1\n    { "binding": "OLD", "id": "feedfeedfeedfeedfeedfeedfeedfeed" },|' \
+sed 's|^\(  "kv_namespaces": \[\)$|\1\n    { "binding": "OLD", "id": "'"$OTHER_KV"'" },|' \
   "$T/tree.orig/worker/watchdog/wrangler.jsonc" > "$TREE/worker/watchdog/wrangler.jsonc"
-grep -q 'feedfeed' "$TREE/worker/watchdog/wrangler.jsonc" && ok || bad "X4 setup: the second binding line was not added"
+grep -q "\"id\": \"$OTHER_KV\"" "$TREE/worker/watchdog/wrangler.jsonc" && ok || bad "X4 setup: the second binding line was not added"
 apply
 cp "$T/tree.orig/worker/watchdog/wrangler.jsonc" "$TREE/worker/watchdog/wrangler.jsonc"
 [ "$RC" = 5 ] && ok || bad "X4 rc=$RC, want 5"
@@ -274,6 +280,16 @@ printf 'cloudflare\tworker\tharness-locks\tharness-locks\t2026-10-04T00:00:00Z\n
 has "RESOURCE cloudflare worker harness-locks recorded from=fixed" && ok || bad "X8 the locks worker is not recorded"
 grep -qE '^d1 execute|^deploy\|.*/harness-locks\|' "$STUB_LOG" && bad "X8 a call was made for a recorded worker" || ok
 [ "$(calls_n)" = 12 ] && ok || bad "X8 the stub got $(calls_n) calls, want 11 storage calls and 1 deploy"
+
+# ── DOC: what the operator guide says ────────────────────────────────────────
+G="$REPO/docs/SELF-HOST.md"
+grep -qF 'Workers Scripts Edit' "$G" && ok || bad "DOC the guide does not name the Workers Scripts Edit permission"
+grep -qF 'workers.dev subdomain' "$G" && ok || bad "DOC the guide does not name the workers.dev subdomain"
+grep -qF '`deployed`' "$G" && ok || bad "DOC the guide does not name the deployed action"
+grep -qF 'harness-locks' "$G" && grep -qF 'harness-watchdog' "$G" && ok || bad "DOC the guide does not name the 2 workers"
+stale=$(grep -nE -- 'creates the Cloudflare storage only|pending\(C1b\)[^2]' "$REPO/env-templates/selfhost.conf.example" \
+  "$REPO/catalog/selfhost/resources.tsv" "$G" "$REPO/docs/quickstart.md" "$REPO/docs/guide/01-quickstart.md" "$REPO/README.md")
+[ -z "$stale" ] && ok || bad "DOC stale text about what apply builds: $stale"
 
 [ ! -s "$T/forbidden.log" ] && ok || bad "a tool other than npx was called: $(cat "$T/forbidden.log")"
 echo "selfhost-install-apply-workers.bh-4081: $PASS passed, $FAIL failed"
