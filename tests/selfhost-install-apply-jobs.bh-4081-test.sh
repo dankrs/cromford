@@ -20,6 +20,18 @@
 #   J4  the operator's tree is byte-identical after the run and the temp folder is gone
 #   J5  npm ran once, in the temp worker folder, with no token and no stdin; no generator saw the token
 #   J6  rerun: 0 calls, no token, and no npm, jq, npx, timeout or find on PATH
+#   J5g each generator ran once, in order, with its exact args, no token and no stdin
+#   J7  a step fails: rc 5, no jobs deploy, no ledger line for it; the same command resumes
+#       (a: a generator fails, e: an empty output, f: no output over a stale copy,
+#        b: npm fails, c: the 3rd schema chunk fails, d: the deploy fails)
+#   J8  preflight: no npm, no jq, a generator absent, no GNU find: rc 4, 0 calls, no ledger
+#       (e: when only other rows have work, no npm is not a refusal)
+#   J9  stale generated files and node_modules in the tree do not reach the deploy
+#   J10 spaces in the tree, state and temp paths; an exported account id of another project
+#   J11 the jobs database is not in the ledger: the row stops at ids, before a generator or npm
+#
+# J7 to J11 use SMALL, a copy of the tree with 3 lanes, so the real generators
+# are fast, or FAKE, a copy of SMALL whose 4 generators are a recorder.
 #
 # NCH is the number of schema chunks of the composed jobs schema. The suite
 # computes it with the real generator and bin/lib/d1-schema.sh, and never pins it.
@@ -116,8 +128,9 @@ conf() {
 fresh() {
   CASE="$1"; ST="$T/$1/state"
   export STUB_CLOUD="$T/$1/cloud" STUB_LOG="$T/$1/calls.log" NPM_LOG="$T/$1/npm.log"
+  export GEN_LOG="$T/$1/gen.log" GEN_MODE="$T/$1/gen.mode"
   mkdir -p "$STUB_CLOUD/d1" "$STUB_CLOUD/kv" "$STUB_CLOUD/r2"
-  : > "$STUB_LOG"; : > "$NPM_LOG"
+  : > "$STUB_LOG"; : > "$NPM_LOG"; : > "$GEN_LOG"; : > "$GEN_MODE"
   printf '%s\n' ../../catalog/lanes.json ../../catalog/llm-sites.json ../../catalog/context-budgets.json \
     ../../catalog/prompt-markers.json ../../agent-core/src/index.js schema.sql node_modules/.stub-npm \
     node_modules/stale-marker > "$STUB_CLOUD/probe"
@@ -199,6 +212,210 @@ OUT=$(PATH="$T/minbin" bash "$SH" --config "$T/full.conf" --apply --state "$ST" 
 [ "$(grep -c . "$NPM_LOG")" = 1 ] && ok || bad "J6 the rerun ran npm"
 cmp -s "$ST/ledger.tsv" "$T/j1.ledger" && ok || bad "J6 the rerun changed the ledger"
 [ "$(grep -c '^RESOURCE cloudflare worker .* recorded ' <<< "$OUT")" = 3 ] && ok || bad "J6 want 3 recorded worker rows: $(grep '^RESOURCE cloudflare worker ' <<< "$OUT")"
+
+# ── SMALL and FAKE: the trees of the cases below ─────────────────────────────
+# SMALL keeps _registry.json and the first 3 lanes of catalog/lanes.d, and no
+# *.knobs.d folder, so the real generators are fast.
+SMALL="$T/small"; cp -R "$T/tree" "$SMALL"
+mkdir "$T/lanes.keep"
+cp "$SMALL/catalog/lanes.d/_registry.json" "$T/lanes.keep/"
+for f in $(cd "$SMALL/catalog/lanes.d" && ls | grep -v '^_' | grep '\.json$' | LC_ALL=C sort | head -3); do
+  cp "$SMALL/catalog/lanes.d/$f" "$T/lanes.keep/"
+done
+scratch_rm "$SMALL/catalog/lanes.d" || exit 1
+mv "$T/lanes.keep" "$SMALL/catalog/lanes.d"
+[ "$(ls "$SMALL/catalog/lanes.d" | grep -c .)" = 4 ] && ok || bad "setup: SMALL has $(ls "$SMALL/catalog/lanes.d" | grep -c .) files in lanes.d, want 4"
+# FAKE: the 4 generators are 1 recorder. It logs how it was called to $GEN_LOG
+# and writes a small output; $GEN_MODE makes one generator fail, write an
+# empty file or write nothing.
+FAKE="$T/fake"; cp -R "$SMALL" "$FAKE"
+cat > "$T/recorder.sh" <<'REC'
+#!/bin/bash
+# A fixture generator: it logs how it was called and writes a small output.
+me=${0##*/}; to=""; prev=""
+for a in "$@"; do [ "$prev" = --to ] && to="$a"; prev="$a"; done
+tok=unset; [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && tok=set
+printf '%s %s|token=%s|stdin=%s\n' "$me" "$*" "$tok" "$(readlink "/proc/$$/fd/0")" >> "$GEN_LOG"
+case "$(cat "$GEN_MODE" 2>/dev/null)" in
+  "fail $me")  echo "$me: fixture failure"; exit 1 ;;
+  "empty $me") : > "$to"; exit 0 ;;
+  "none $me")  exit 0 ;;
+esac
+if [ "$me" = schema-build.sh ]; then echo 'CREATE TABLE IF NOT EXISTS t (a TEXT);' > "$to"; else echo '{}' > "$to"; fi
+REC
+for g in lanes-build.sh llm-sites-build.sh context-budgets-build.sh schema-build.sh; do
+  cp "$T/recorder.sh" "$FAKE/bin/$g"
+done
+jobs_x() { grep -c '^d1 execute harness-jobs ' "$STUB_LOG"; }
+deploys() { grep -c '^deploy ' "$STUB_LOG"; }
+jobs_ledger() { if [ -f "$ST/ledger.tsv" ]; then grep -c $'^cloudflare\tworker\tharness-jobs\t' "$ST/ledger.tsv"; else echo 0; fi; }
+
+# ── J5g: how each generator was called ───────────────────────────────────────
+use_tree "$FAKE"; fresh j5g; apply
+[ "$RC" = 0 ] && ok || bad "J5g rc=$RC, want 0 ($ERR)"
+gt=$(sed -n 's/^lanes-build\.sh --root [^|]* --to \(.*\)\/catalog\/lanes\.json|.*/\1/p' "$GEN_LOG")
+case "$gt" in "$T/tmp/selfhost-install."*/harness-jobs) ok ;; *) bad "J5g the lanes output is not in a temp harness-jobs tree: ${gt:-none}" ;; esac
+want="lanes-build.sh --root $FAKE --to $gt/catalog/lanes.json|token=unset|stdin=/dev/null
+llm-sites-build.sh --compose --repo $FAKE --to $gt/catalog/llm-sites.json|token=unset|stdin=/dev/null
+context-budgets-build.sh --compose --repo $FAKE --to $gt/catalog/context-budgets.json|token=unset|stdin=/dev/null
+schema-build.sh --root $FAKE --worker jobs --to $gt/worker/jobs/schema.sql|token=unset|stdin=/dev/null"
+[ "$(cat "$GEN_LOG")" = "$want" ] && ok || bad "J5g the generator calls: $(cat "$GEN_LOG")"
+[ "$(jobs_x)" = 1 ] && ok || bad "J5g $(jobs_x) schema calls for harness-jobs, want 1"
+
+# ── J7a: a generator fails ───────────────────────────────────────────────────
+fresh j7a; echo 'fail llm-sites-build.sh' > "$GEN_MODE"; apply
+[ "$RC" = 5 ] && ok || bad "J7a rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-jobs: compose failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "J7a stderr: $ERR"
+grep -qxF '  bin/llm-sites-build.sh did not build catalog/llm-sites.json' <<< "$ERR" && ok || bad "J7a no detail line: $ERR"
+grep -qF 'llm-sites-build.sh: fixture failure' <<< "$ERR" && ok || bad "J7a the generator's output is not on stderr: $ERR"
+[ "$(grep -c . "$GEN_LOG")" = 2 ] && ok || bad "J7a $(grep -c . "$GEN_LOG") generators ran, want 2"
+[ ! -s "$NPM_LOG" ] && ok || bad "J7a npm ran after a failed compose"
+[ "$(jobs_x)" = 0 ] && [ "$(deploys)" = 0 ] && ok || bad "J7a $(jobs_x) schema calls and $(deploys) deploys after a failed compose"
+[ "$(ledger_n)" = 4 ] && ok || bad "J7a ledger has $(ledger_n) lines, want 4"
+[ "$(grep '^RESOURCE ' <<< "$OUT" | tail -1)" = "RESOURCE cloudflare worker harness-jobs failed from=fixed" ] && ok || bad "J7a the last RESOURCE line: $(grep '^RESOURCE ' <<< "$OUT" | tail -1)"
+
+# ── J7e: a generator exits 0 and writes an empty file ────────────────────────
+fresh j7e; echo 'empty schema-build.sh' > "$GEN_MODE"; apply
+[ "$RC" = 5 ] && ok || bad "J7e rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-jobs: compose failed (rc 1)' <<< "$ERR" && ok || bad "J7e stderr: $ERR"
+grep -qxF '  bin/schema-build.sh did not build worker/jobs/schema.sql' <<< "$ERR" && ok || bad "J7e no detail line: $ERR"
+[ ! -s "$NPM_LOG" ] && ok || bad "J7e npm ran after a failed compose"
+[ "$(deploys)" = 0 ] && ok || bad "J7e $(deploys) deploys after an empty schema"
+
+# ── J7f: a generator writes nothing over a stale copy in the tree ────────────
+F7="$T/fake7f"; cp -R "$FAKE" "$F7"
+printf '{"stale":true}\n' > "$F7/catalog/lanes.json"; cp "$F7/catalog/lanes.json" "$T/j7f.stale"
+use_tree "$F7"; fresh j7f; echo 'none lanes-build.sh' > "$GEN_MODE"; apply
+[ "$RC" = 5 ] && ok || bad "J7f rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-jobs: compose failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "J7f stderr: $ERR"
+grep -qxF '  bin/lanes-build.sh did not build catalog/lanes.json' <<< "$ERR" && ok || bad "J7f no detail line: $ERR"
+[ ! -s "$NPM_LOG" ] && ok || bad "J7f npm ran: the stale copy passed for a new one"
+[ "$(deploys)" = 0 ] && ok || bad "J7f $(deploys) deploys with a stale catalog/lanes.json"
+cmp -s "$F7/catalog/lanes.json" "$T/j7f.stale" && ok || bad "J7f the stale file in the tree changed"
+
+# ── J7b: npm ci fails, then the same command resumes ─────────────────────────
+use_tree "$SMALL"; fresh j7b; : > "$STUB_CLOUD/npmcifail"; apply
+[ "$RC" = 5 ] && ok || bad "J7b rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-jobs: install failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "J7b stderr: $ERR"
+grep -qxF '  npm error code ECONNRESET' <<< "$ERR" && ok || bad "J7b npm's output is not on stderr: $ERR"
+[ "$(jobs_x)" = 0 ] && [ "$(deploys)" = 0 ] && ok || bad "J7b $(jobs_x) schema calls and $(deploys) deploys after a failed npm ci"
+[ "$(ledger_n)" = 4 ] && ok || bad "J7b ledger has $(ledger_n) lines, want 4"
+rm "$STUB_CLOUD/npmcifail"; apply
+[ "$RC" = 0 ] && ok || bad "J7b resume rc=$RC ($ERR)"
+[ "$(ledger_n)" = 7 ] && ok || bad "J7b resume: ledger has $(ledger_n) lines, want 7"
+[ "$(grep -cE '^RESOURCE cloudflare (d1|kv|r2) .* recorded ' <<< "$OUT")" = 4 ] && ok || bad "J7b resume: want 4 recorded storage rows: $(grep -E '^RESOURCE cloudflare (d1|kv|r2) ' <<< "$OUT")"
+
+# ── J7c: the 3rd schema chunk fails, then the same command resumes ───────────
+fresh j7c; printf 'd1 execute harness-jobs\n3\n' > "$STUB_CLOUD/failnth"; apply
+[ "$RC" = 5 ] && ok || bad "J7c rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-jobs: schema failed (rc 1); 4 row(s)' <<< "$ERR" && ok || bad "J7c stderr: $ERR"
+grep -qF '  ✘ [ERROR] stub failure token=***' "$T/j7c.err" && ok || bad "J7c the wrangler output is not on stderr with the token masked: $ERR"
+grep -qF "$TOKEN" "$T/j7c.err" && bad "J7c stderr holds the token value" || ok
+[ "$(jobs_x)" = 3 ] && ok || bad "J7c $(jobs_x) schema calls for harness-jobs, want 3"
+[ "$(deploys)" = 0 ] && ok || bad "J7c $(deploys) deploys after a failed schema chunk"
+[ "$(jobs_ledger)" = 0 ] && ok || bad "J7c the failed worker is in the ledger"
+rm "$STUB_CLOUD/failnth"; : > "$STUB_LOG"; apply
+[ "$RC" = 0 ] && ok || bad "J7c resume rc=$RC ($ERR)"
+[ "$(jobs_x)" = "$NCH" ] && ok || bad "J7c resume made $(jobs_x) schema calls for harness-jobs, want $NCH"
+[ "$(jobs_ledger)" = 1 ] && ok || bad "J7c resume: $(jobs_ledger) ledger lines for worker harness-jobs, want 1"
+
+# ── J7d: the jobs deploy fails, then the same command resumes ────────────────
+fresh j7d; printf 'deploy\nharness-jobs/worker/jobs\n' > "$STUB_CLOUD/fail"; apply
+[ "$RC" = 5 ] && ok || bad "J7d rc=$RC, want 5"
+grep -qF 'cloudflare worker harness-jobs: deploy failed (rc 1)' <<< "$ERR" && ok || bad "J7d stderr: $ERR"
+[ "$(jobs_ledger)" = 0 ] && ok || bad "J7d the failed worker is in the ledger"
+[ -z "$(ls -A "$STUB_CLOUD/worker" 2>/dev/null)" ] && ok || bad "J7d the fake account holds a deploy: $(ls "$STUB_CLOUD/worker")"
+rm "$STUB_CLOUD/fail"; apply
+[ "$RC" = 0 ] && ok || bad "J7d resume rc=$RC ($ERR)"
+[ "$(jobs_ledger)" = 1 ] && ok || bad "J7d resume: $(jobs_ledger) ledger lines for worker harness-jobs, want 1"
+[ "$(ledger_n)" = 7 ] && ok || bad "J7d resume: ledger has $(ledger_n) lines, want 7"
+
+# ── J8: the preflight of the jobs row ────────────────────────────────────────
+# refused <case> <line> — rc 4 before any output or call, and <line> is the
+# only refusal.
+refused() {
+  [ "$RC" = 4 ] && ok || bad "$1 rc=$RC, want 4 ($ERR)"
+  [ -z "$OUT" ] && ok || bad "$1 a refused apply printed: $OUT"
+  [ "$(sed -n 1p <<< "$ERR")" = 'selfhost-install: --apply refused, nothing was created:' ] && ok || bad "$1 line 1: $(sed -n 1p <<< "$ERR")"
+  grep -qxF -- "$2" <<< "$ERR" && [ "$(grep -c . <<< "$ERR")" = 2 ] && ok || bad "$1 want the 1 refusal '$2': $ERR"
+  [ "$(calls_n)" = 0 ] && [ ! -s "$NPM_LOG" ] && ok || bad "$1 a refused apply made calls"
+  [ ! -e "$ST/ledger.tsv" ] && ok || bad "$1 a refused apply wrote a ledger"
+}
+# pathrun <case> <PATH> — the real script with the token and that PATH.
+pathrun() {
+  OUT=$(PATH="$2" CLOUDFLARE_API_TOKEN="$TOKEN" bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/$1.err"); RC=$?
+  ERR=$(cat "$T/$1.err")
+}
+mkdir -p "$T/j8a.bin" "$T/j8b.bin"
+for t in bash dirname sed awk date cat mkdir tr tail grep head find timeout; do
+  ln -s "$(command -v "$t")" "$T/j8a.bin/$t"; ln -s "$(command -v "$t")" "$T/j8b.bin/$t"
+done
+ln -s "$T/stubs/npx" "$T/j8a.bin/npx"; ln -s "$T/stubs/jq" "$T/j8a.bin/jq"
+ln -s "$T/stubs/npx" "$T/j8b.bin/npx"; ln -s "$T/stubs/npm" "$T/j8b.bin/npm"
+use_tree "$SMALL"; fresh j8a; pathrun j8a "$T/j8a.bin"
+refused J8a '  npm is not on PATH (the harness-jobs worker needs npm ci)'
+fresh j8b; pathrun j8b "$T/j8b.bin"
+refused J8b '  jq is not on PATH (the generators of the harness-jobs worker call it)'
+F8="$T/fake8c"; cp -R "$FAKE" "$F8"; rm "$F8/bin/llm-sites-build.sh"
+use_tree "$F8"; fresh j8c; apply
+refused J8c '  bin/llm-sites-build.sh is absent (the harness-jobs worker is built with it)'
+[ ! -s "$GEN_LOG" ] && ok || bad "J8c a generator ran: $(cat "$GEN_LOG")"
+mkdir -p "$T/badfind"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = -printf ] && exit 1; done\nexec %q "$@"\n' "$(command -v find)" > "$T/badfind/find"
+chmod +x "$T/badfind/find"
+use_tree "$SMALL"; fresh j8d; pathrun j8d "$T/badfind:$PATH"
+refused J8d '  find does not know -printf (the harness-jobs worker needs GNU find: run apply on Linux or WSL2)'
+# J8e: other rows have work and the jobs row has none: no npm is not refused.
+# The missing token makes the run stop in the preflight, so it lists every refusal.
+grep -v $'^cf-worker-jobs\t' "$SMALL/catalog/selfhost/resources.tsv" > "$T/j8e.catalog.tsv"
+fresh j8e
+OUT=$(PATH="$T/j8a.bin" SELFHOST_CATALOG="$T/j8e.catalog.tsv" bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/j8e.err"); RC=$?; ERR=$(cat "$T/j8e.err")
+refused J8e '  CLOUDFLARE_API_TOKEN is not set in the environment'
+
+# ── J9: stale generated files and node_modules in the tree ───────────────────
+S9="$T/stale"; cp -R "$SMALL" "$S9"
+printf '{"stale":true}\n' > "$S9/catalog/lanes.json"
+printf -- '-- stale\n' > "$S9/worker/jobs/schema.sql"
+mkdir -p "$S9/worker/jobs/node_modules"; : > "$S9/worker/jobs/node_modules/stale-marker"
+stale_sum() { (cd "$S9" && cksum catalog/lanes.json worker/jobs/schema.sql worker/jobs/node_modules/stale-marker); }
+before=$(stale_sum)
+use_tree "$S9"; fresh j9; apply
+[ "$RC" = 0 ] && ok || bad "J9 rc=$RC, want 0 ($ERR)"
+P="$STUB_CLOUD/worker/harness-jobs.probe"
+pv() { awk -F'\t' -v k="$1" '$1 == k { print $2 }' "$P" 2>/dev/null; }
+v=$(pv ../../catalog/lanes.json)
+[ -n "$v" ] && [ "$v" != absent ] && [ "$v" != "$(cksum < "$S9/catalog/lanes.json" | cut -d' ' -f1)" ] && ok || bad "J9 the deployed catalog/lanes.json is the stale one or none: ${v:-no probe}"
+v=$(pv schema.sql)
+[ -n "$v" ] && [ "$v" != absent ] && [ "$v" != "$(cksum < "$S9/worker/jobs/schema.sql" | cut -d' ' -f1)" ] && ok || bad "J9 the deployed schema.sql is the stale one or none: ${v:-no probe}"
+[ "$(pv node_modules/stale-marker)" = absent ] && ok || bad "J9 the stale node_modules reached the deploy: $(pv node_modules/stale-marker)"
+v=$(pv node_modules/.stub-npm)
+[ -n "$v" ] && [ "$v" != absent ] && ok || bad "J9 the deployed tree lacks the node_modules npm made: ${v:-no probe}"
+[ "$before" = "$(stale_sum)" ] && ok || bad "J9 the apply changed a stale file of the tree"
+
+# ── J10: spaces in every path, and another project's account id ──────────────
+OTHER_ACCT=$(printf 'f%.0s' $(seq 1 32))   # an account id of another project
+cp -R "$SMALL" "$T/my tree"; mkdir -p "$T/my tmp"
+use_tree "$T/my tree"; fresh j10; ST="$T/my state/s"
+OUT=$(TMPDIR="$T/my tmp" CLOUDFLARE_ACCOUNT_ID="$OTHER_ACCT" CLOUDFLARE_API_TOKEN="$TOKEN" bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/j10.err"); RC=$?; ERR=$(cat "$T/j10.err")
+[ "$RC" = 0 ] && ok || bad "J10 rc=$RC, want 0 ($ERR)"
+[ "$(ledger_n)" = 7 ] && ok || bad "J10 ledger has $(ledger_n) lines, want 7"
+[ "$(calls_n)" -gt 0 ] && [ "$(grep -cF "|acct=$ACCT|" "$STUB_LOG")" = "$(calls_n)" ] && ok || bad "J10 $(grep -cF "|acct=$ACCT|" "$STUB_LOG") of $(calls_n) calls carried the account id of the settings"
+grep -rqF "$OTHER_ACCT" "$STUB_LOG" "$STUB_CLOUD/worker" && bad "J10 the exported account id reached wrangler" || ok
+[ -s "$STUB_CLOUD/worker/harness-jobs.jsonc" ] && ok || bad "J10 the fake account holds no jobs worker"
+awk -F'|' -v p="cwd=$T/my tmp/selfhost-install." '$1 ~ /^deploy / && index($4, p) == 1 && $4 ~ /\/harness-jobs\/worker\/jobs$/ { n++ } END { exit n != 1 }' "$STUB_LOG" && ok || bad "J10 the jobs deploy did not run under the temp path with a space: $(grep '^deploy ' "$STUB_LOG" | sed -n 1p)"
+[ "$(grep -c . "$NPM_LOG")" = 1 ] && awk -F'|' -v p="cwd=$T/my tmp/selfhost-install." 'index($3, p) != 1 { exit 1 }' "$NPM_LOG" && ok || bad "J10 the npm call: $(cat "$NPM_LOG")"
+! ls -d "$T/my tmp"/selfhost-install.* >/dev/null 2>&1 && ok || bad "J10 the temp folder is still there"
+
+# ── J11: the jobs database is not in the ledger ──────────────────────────────
+use_tree "$SMALL"; fresh j11
+grep -v $'^cf-d1-jobs\t' "$SMALL/catalog/selfhost/resources.tsv" > "$T/j11.catalog.tsv"
+[ "$(grep -c . "$T/j11.catalog.tsv")" = $(( $(grep -c . "$SMALL/catalog/selfhost/resources.tsv") - 1 )) ] && ok || bad "J11 setup: the catalog did not lose 1 line"
+OUT=$(SELFHOST_CATALOG="$T/j11.catalog.tsv" CLOUDFLARE_API_TOKEN="$TOKEN" bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/j11.err"); RC=$?; ERR=$(cat "$T/j11.err")
+[ "$RC" = 5 ] && ok || bad "J11 rc=$RC, want 5 ($ERR)"
+grep -qF 'cloudflare worker harness-jobs: ids failed (rc 1); 3 row(s)' <<< "$ERR" && ok || bad "J11 stderr: $ERR"
+grep -qxF '  needs cloudflare d1 harness-jobs, which is not in the ledger' <<< "$ERR" && ok || bad "J11 no detail line: $ERR"
+[ ! -s "$NPM_LOG" ] && ok || bad "J11 npm ran"
+[ "$(deploys)" = 0 ] && ok || bad "J11 $(deploys) deploys"
 
 [ ! -s "$T/forbidden.log" ] && ok || bad "a tool other than npx and npm was called: $(cat "$T/forbidden.log")"
 echo "selfhost-install-apply-jobs.bh-4081: $PASS passed, $FAIL failed"
