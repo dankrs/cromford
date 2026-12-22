@@ -134,8 +134,8 @@ nothing defaults to someone else's account.
 
 The 4 settings `SELFHOST_HUB_REGION`, `SELFHOST_HUB_VM_SIZE`,
 `SELFHOST_HUB_VM_MEMORY_MB` and `SELFHOST_HUB_VOLUME_GB` have no default. The
-dry-run accepts them blank. When the hub volume has no line in your ledger and
-any of the 4 is blank, `--apply` refuses with exit 4 before any call. That
+dry-run accepts them blank. When `SELFHOST_HUB=fly`, the hub volume has no line in
+your ledger and any of the 4 is blank, `--apply` refuses with exit 4 before any call. That
 includes the Cloudflare rows (section 11). The installer checks the form of
 each one that you fill in: a 3-letter region code, a size name of lower-case
 letters, digits and `-`, and a whole number above 0 for the memory and the
@@ -153,12 +153,13 @@ line. No part of `--apply` uses the key yet.
 - Fly's pricing page, <https://fly.io/docs/about/pricing/>, has the current
   rates.
 
-The price per month of your hub is the sum of 3 amounts:
+An estimate of the price per month of your hub is the sum of 3 amounts:
 
 - The cores of your size, times the rate per core.
 - `SELFHOST_HUB_VM_MEMORY_MB` divided by 1024, times the rate per GB of memory.
-  The memory that you set is the memory that the create passes. The default
-  memory of the size does not count.
+  The setting is the memory of the hub machine. Apply does not create the
+  machine yet. The volume create passes the value as a placement hint. The
+  default memory of the size does not count.
 - `SELFHOST_HUB_VOLUME_GB`, times the rate per GB of volume.
 
 Take the number of cores of a size, and the kind of CPU it has, from Fly's own

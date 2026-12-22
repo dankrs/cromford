@@ -233,7 +233,7 @@ grep -qF 'fly app acme-hub: create failed (rc 2)' <<< "$ERR" && grep -qF 'Name h
 [ "$(ledger_n)" = 7 ] && ! grep -q '^fly' "$ST/ledger.tsv" && ok || bad "O1 an app of another org was recorded: $(grep '^fly' "$ST/ledger.tsv")"
 [ "$(cat "$FLY_CLOUD/apps/acme-hub")" = other-org ] && ok || bad "O1 the app of the other org changed"
 
-# ── X1: both providers have work; the Fly token reaches only flyctl ──────────
+# ── X1: both providers have work; the Fly token is set only on the flyctl command ──────────
 # npx is a wrapper, first on PATH for this case only: it logs whether the Fly
 # token variables are in its environment, then runs the wrangler stub. The
 # shell exports a stale FLY_TOKEN, which the installer must unset.

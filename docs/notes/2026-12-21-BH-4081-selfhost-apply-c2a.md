@@ -18,7 +18,7 @@ Doc: SELF-HOST, OPERATOR-SETUP
   a bad form. The first 4 have no default. The volume row needs those 4. Apply
   does not use the key yet.
 - 2 security points:
-  - The Fly token reaches only `flyctl`. At the start of apply the installer
+  - The Fly token is set only on the `timeout ... flyctl` command line. At the start of apply the installer
     copies `FLY_API_TOKEN` to a shell variable that is not exported, and
     unsets `FLY_API_TOKEN` and `FLY_ACCESS_TOKEN` in its own process. So
     wrangler, the generators and `npm ci` do not inherit it. The installer sets
@@ -54,7 +54,9 @@ Doc: SELF-HOST, OPERATOR-SETUP
 - The volume create carries the machine size and memory so that Fly can
   place the volume on a host with room for the machine.
 - If the volume create works and the id lookup after it fails, apply writes no
-  ledger line. A rerun finds the volume and records it as `exists`.
+  ledger line. A rerun records the volume as `exists` when its lookup sees the
+  volume. When it does not, the rerun creates a second volume (see "Not proven"
+  below).
 - Every `flyctl` call runs under `timeout 120` with stdin from `/dev/null`.
   Fly's output on a failure is shown with the token replaced by `***`.
 

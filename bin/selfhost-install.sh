@@ -45,7 +45,7 @@
 #                These have no default and the volume row needs all 4. The Fly
 #                token is read from the environment variable FLY_API_TOKEN only
 #                and is never printed. Apply takes it out of its own
-#                environment at the start, and only flyctl gets it. A Fly row
+#                environment at the start and sets it on `timeout ... flyctl` only. A Fly row
 #                needs flyctl (or fly), jq and timeout on PATH. The 2 hub image
 #                rows print pending(C2b) and the hub machine row pending(C2c).
 #
@@ -642,7 +642,7 @@ if [ "$MODE" = apply ]; then
   # The Fly token moves to a shell variable that is not exported. This runs
   # before wrangler, npm, the generators or flyctl start; the only tool that
   # runs earlier is the `dirname` of the ROOT= line, from the operator's PATH.
-  # Only flyctl gets the token (fly_run). `unset` first, so a FLY_TOKEN
+  # The token is set only on the `timeout ... flyctl` line (fly_run). `unset` first, so a FLY_TOKEN
   # exported by the shell is not kept.
   unset FLY_TOKEN; FLY_TOKEN="${FLY_API_TOKEN:-}"
   unset FLY_API_TOKEN FLY_ACCESS_TOKEN
