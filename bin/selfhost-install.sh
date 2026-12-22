@@ -309,7 +309,7 @@ slice_of() {  # slice_of <provider> <kind> <name> — `apply`, or the slice that
     "fly volume")
       if [ "$3" = "$(get HARNESS_HUB_BOX)/hub_data" ]; then echo apply; else echo pool; fi ;;
     "fly image")
-      if [ "$3" = "$(get HARNESS_HUB_BOX)/base" ]; then echo apply; else echo C2b; fi ;;
+      case "$3" in "$(get HARNESS_HUB_BOX)"/*) echo apply ;; *) echo pool ;; esac ;;
     "fly machine")              echo C2c ;;
     fly\ *)                     echo pool ;;
     vm\ *)                      echo vm ;;
@@ -722,7 +722,10 @@ img_build() {
   printf 'app = "%s"\n' "$app" > "$toml"
   echo "selfhost-install: fly image $name: the build runs on Fly's remote builder (limit $t s); apply prints nothing until it ends" >&2
   fly_build "$t" deploy --app "$app" --config "$toml" --dockerfile "$df" --build-only --push --remote-only \
-    --image-label "$label" ${ba[@]+"${ba[@]}"} "$ctx" || { FAIL_RC=$?; return 1; }
+    --image-label "$label" ${ba[@]+"${ba[@]}"} "$ctx" || {
+    FAIL_RC=$?
+    [ "$FAIL_RC" != 124 ] || CF_OUT+="${CF_OUT:+$'\n'}The build ran into its time limit of $t s. A rerun starts a new build."
+    return 1; }
   FAIL_STEP="push check"
   case "$CF_OUT"$'\n' in
     *"image: $ref "*|*"image: $ref"$'\n'*) ;;
@@ -733,11 +736,26 @@ img_build() {
 }
 # apply_fly_image <row index> <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC, CF_OUT (the detail).
 # The base image is fly/Dockerfile with no project block and no bake-flyctl
-# block: fly/hub/Dockerfile installs its own flyctl.
+# block: fly/hub/Dockerfile installs its own flyctl. The hub image is
+# fly/hub/Dockerfile FROM the base id of the ledger, which this run may have
+# just written (ledger_id reads the file).
 apply_fly_image() {
-  local name="$2" d nm arg out
+  local name="$2" d nm arg out base
   local ba=()
   ACT=failed; FAIL_RC=1; CF_OUT=""
+  if [ "$name" = "${name%/*}/hub" ]; then
+    FAIL_STEP=ids
+    base=$(ledger_id fly image "${name%/*}/base")
+    [ -n "$base" ] || { CF_OUT="the ledger has no line for fly image ${name%/*}/base"; return; }
+    FAIL_STEP=copy
+    work_dir || return
+    d="$WORK/hub-image/ctx/fly/hub"
+    mkdir -p "$d" && cp "$ROOT/fly/hub/Dockerfile" "$ROOT/fly/hub/entrypoint.sh" "$d/" \
+      || { CF_OUT="cannot copy fly/hub/ to the temp folder"; return; }
+    img_build "$name" "hub-$IMG_STAMP" 1800 "$d/Dockerfile" "$WORK/hub-image/ctx" "HUB_BASE_IMAGE=$base" \
+      "FLYCTL_VERSION=$(pin flyctl)" "PNPM_VERSION=$(pin pnpm)" || return
+    ACT=created; return
+  fi
   FAIL_STEP=copy
   work_dir || return
   d="$WORK/hub-image/fly"
@@ -777,8 +795,8 @@ if [ "$MODE" = apply ]; then
     if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
     for p in ${targets[@]+"${targets[@]}"}; do
       name="$(expand "${R_NAME[$i]}" "$p")"
-      # Before the slice check: the pins file is checked also while slice_of
-      # still answers C2b for the image rows.
+      # The pins file check does not depend on slice_of: every hub image row
+      # that is not in the ledger needs it.
       if is_hub_image "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" && ! in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name"; then
         need_img=1; need_fly=1
       fi

@@ -21,9 +21,9 @@
 #   N5  no pins file: rc 4, the text names the path and the template
 #   N6  the valid file with CRLF, a byte order mark, trailing blanks, comment
 #       lines and blank lines: rc 0
-#   N7  the settings file and the pins file in a folder with a space: rc 0 with
-#       an absolute --config, and rc 0 with `cd` there and `--config ./selfhost.conf`
-#       or `--config selfhost.conf`
+#   N7  the settings file and the pins file in a folder with a space, a fresh
+#       state per run: the hub image is created with an absolute --config, and
+#       with `cd` there and `--config ./selfhost.conf` or `--config selfhost.conf`
 #   N8  both image rows are in the ledger and there is no pins file: rc 0.
 #       A VM hub and no pins file: rc 0
 #   N9  a tree whose bin/lib/bake-deps.sh has 1 more manifest row: rc 4, that
@@ -34,7 +34,8 @@
 #   N12 a tree whose bin/lib/bake-deps.sh is empty: rc 4, "gives no pin name",
 #       and no line of the pins file
 #   N13 a pins path that is a directory: rc 4, "cannot be read"
-#   N14 a tree with no bin/lib/bake-deps.sh and no pins file: rc 4, 1 problem
+#   N14 a tree with no bin/lib/bake-deps.sh and no pins file: rc 4, 1 problem,
+#       and it names bin/lib/bake-deps.sh
 #
 # The B cases build the base image (fly image acme-hub/base) from a scratch copy
 # of the tree ($BT). The stub's deploy saves the Dockerfile it got.
@@ -44,13 +45,27 @@
 #   B2  the Dockerfile the build got has no project block, no bake-flyctl
 #       block and no /root/.fly/bin; it keeps bake-node and cli-pin-verify
 #   B3  the tree is the same byte for byte after B1, and $TMPDIR is empty
-#   B4  4 fly/Dockerfile defects of the bake-flyctl block: rc 5 at copy, no
-#       deploy, no image ledger line
+#   B4  4 fly/Dockerfile defects of the bake-flyctl block, and an unclosed
+#       project block: rc 5 at copy, no deploy, no image ledger line
 #   B5  a deploy that fails: rc 5 at build, the token is masked; the same
 #       command then creates the row
 #   B6  no image line: rc 5 at push check. The image line on stderr: created
 #   B7  the progress line, with the time limit, comes before the summary
 #   B8  a manifest with 1 more row and its pin: 11 build arguments
+#   B9  a build that runs into its time limit (rc 124): rc 5, the limit is named
+#
+# The U cases build the hub image (fly image acme-hub/hub) FROM the base id of
+# the ledger. U1, U5, U6 and U8 are the run of B1.
+#   U1  both image rows are created; the hub id has the stamp of the base id;
+#       the hub deploy has the hub context, timeout 1800 and exactly 3 build
+#       arguments; the context holds the 2 files of fly/hub/; no pending(C2b)
+#   U2  the base row in the ledger: 1 deploy, FROM that id
+#   U3  the hub build fails: the base line only; the same command builds the hub
+#   U4  no base row in the catalog and no base line: rc 5 at ids, 0 deploys
+#   U5  the same command after U1: 0 calls, no token and no pins file
+#   U6  the token is in no call and no output of U1, B5 and U3
+#   U7  a VM hub: the 5 hub rows print skip(hub=fly)
+#   U8  the tree is the same byte for byte after U1 (B3)
 #
 # N2, N6 and N7 also seed the app and the volume, in the ledger and in the fake
 # account, and assert rc 0 and the stderr text only, not a call count.
@@ -225,12 +240,12 @@ fresh n6b; hub_seeded; pins_valid "$D/p.lf"; { printf '\357\273\277'; cat "$D/p.
 [ "$RC" = 0 ] && ok || bad "N6b a byte order mark before the first pin: rc=$RC, want 0 ($ERR)"
 
 # ── N7: a folder with a space ────────────────────────────────────────────────
-fresh 'n7/my install'; hub_seeded; pins_valid "$P"; apply
-[ "$RC" = 0 ] && ok || bad "N7 an absolute --config in a folder with a space: rc=$RC, want 0 ($ERR)"
-OUT=$(cd "$D" && FLY_API_TOKEN="$FTOKEN" bash "$SH" --config ./selfhost.conf --apply --state "$ST" 2>"$D/err.rel"); RC=$?
-[ "$RC" = 0 ] && ok || bad "N7 --config ./selfhost.conf from that folder: rc=$RC, want 0 ($(cat "$D/err.rel"))"
-OUT=$(cd "$D" && FLY_API_TOKEN="$FTOKEN" bash "$SH" --config selfhost.conf --apply --state "$ST" 2>"$D/err.rel"); RC=$?
-[ "$RC" = 0 ] && ok || bad "N7 --config selfhost.conf from that folder: rc=$RC, want 0 ($(cat "$D/err.rel"))"
+# A fresh state per run, so each run has image rows to build and reads the pins file.
+for cf in "$T/n7/my install/selfhost.conf" ./selfhost.conf selfhost.conf; do
+  fresh 'n7/my install'; hub_seeded; pins_valid "$P"
+  OUT=$(cd "$D" && FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$cf" --apply --state "$ST" 2>"$D/err"); RC=$?
+  [ "$RC" = 0 ] && has "RESOURCE fly image acme-hub/hub created from=HARNESS_HUB_BOX" && ok || bad "N7 --config $cf in a folder with a space: rc=$RC, want 0 and the hub image created ($(cat "$D/err"))"
+done
 
 # ── N8: the pins file is read only when an image row has work ────────────────
 fresh n8; hub_seeded
@@ -239,6 +254,7 @@ apply
 [ "$RC" = 0 ] && ok || bad "N8 the 2 image rows are recorded and there is no pins file: rc=$RC, want 0 ($ERR)"
 fresh n8b; conf "$D/selfhost.conf" SELFHOST_HUB=vm SELFHOST_HUB_HOST=hub.acme.example; apply
 [ "$RC" = 0 ] && [ "$(calls_n)" = 0 ] && ok || bad "N8b a VM hub with no pins file: rc=$RC calls=$(calls_n), want 0 and 0 ($ERR)"
+[ "$(grep -c '^RESOURCE fly .* skip(hub=fly) ' <<< "$OUT")" = 5 ] && has "RESOURCE fly image acme-hub/hub skip(hub=fly) from=HARNESS_HUB_BOX" && ok || bad "U7 want the 5 hub rows skip(hub=fly): $OUT"
 
 # ── N9, N10: a tree that cannot build the images ─────────────────────────────
 # mk_tree <dir> — a scratch copy of the tree: the installer with its libs, the
@@ -279,20 +295,20 @@ grep -qF "$P" <<< "$ERR" && bad "N12 the pins file was read: $ERR" || ok
 fresh n13; mkdir "$P"; apply
 [ "$RC" = 4 ] && grep -qxF "  $P cannot be read" <<< "$ERR" && ! grep -qF 'is absent' <<< "$ERR" && ok || bad "N13 a pins path that is a directory: rc=$RC ($ERR)"
 fresh n14; rm "$NT/bin/lib/bake-deps.sh"; in_tree "$NT"
-[ "$RC" = 4 ] && [ "$(grep -c '^  ' <<< "$ERR")" = 1 ] && ok || bad "N14 no bake-deps.sh and no pins file: rc=$RC, want 4 and 1 problem ($ERR)"
+[ "$RC" = 4 ] && [ "$(grep -c '^  ' <<< "$ERR")" = 1 ] && grep -qxF '  bin/lib/bake-deps.sh is absent (the hub image rows are built from it)' <<< "$ERR" && ok || bad "N14 no bake-deps.sh and no pins file: rc=$RC, want 4 and 1 problem that names bake-deps.sh ($ERR)"
 
 # ── B1-B3: the base image from a clean account ───────────────────────────────
 BT="$T/bt"; mk_tree "$BT" || exit 1
 tree_sum() { (cd "$BT" && find . -type f -exec cksum {} + | sort); }
 pv() { sed -n "s/^$1=//p" "$P"; }
-deploy_args() { DL=$(grep '^deploy .* --image-label base-' "$FLY_LOG"); DA="${DL%%|*}"; }
+deploy_args() { DL=$(grep "^deploy .* --image-label ${1:-base}-" "$FLY_LOG"); DA="${DL%%|*}"; }  # deploy_args [base|hub]
 nargs() { grep -o -- '--build-arg ' <<< "$DA" | grep -c .; }
 before=$(tree_sum)
 fresh b1; pins_valid "$P"; in_tree "$BT"; deploy_args
 [ "$RC" = 0 ] && has "RESOURCE fly image acme-hub/base created from=HARNESS_HUB_BOX" && ok || bad "B1 rc=$RC, want 0 and the row created ($OUT $ERR)"
 ref=$(awk -F'\t' '$1 == "fly" && $2 == "image" && $3 == "acme-hub/base" { print $4 }' "$ST/ledger.tsv")
 [[ "$ref" =~ ^registry\.fly\.io/acme-hub:base-[0-9]{8}T[0-9]{6}Z$ ]] && ok || bad "B1 the ledger id is '$ref'"
-grep -qE '^SUMMARY resources=[0-9]+ created=3 deployed=0 exists=0 recorded=7 skipped=5 pending=9 failed=0 live_calls=6 writes=3$' <<< "$OUT" && ok || bad "B1 the summary: $(grep '^SUMMARY' <<< "$OUT")"
+grep -qE '^SUMMARY resources=[0-9]+ created=4 deployed=0 exists=0 recorded=7 skipped=5 pending=8 failed=0 live_calls=7 writes=4$' <<< "$OUT" && ok || bad "B1 the summary: $(grep '^SUMMARY' <<< "$OUT")"
 for p in ' --app acme-hub ' ' --build-only --push --remote-only ' " --image-label ${ref##*:} "; do
   [[ "$DA" == *"$p"* ]] && ok || bad "B1 the deploy line has no '$p': $DL"
 done
@@ -310,13 +326,28 @@ grep -qF -- "$FTOKEN" <<< "$OUT$ERR" && bad "B1 the token is in the output" || o
 R="$FLY_CLOUD/builds/base.Dockerfile"
 [ -s "$R" ] && ! grep -q '^# >>> project-' "$R" && ! grep -qF -e bake-flyctl -e /root/.fly/bin "$R" && ok || bad "B2 the render keeps a project block, bake-flyctl or /root/.fly/bin"
 grep -qxF '# >>> bake-node' "$R" && grep -qxF '# >>> cli-pin-verify' "$R" && ok || bad "B2 the render lost bake-node or cli-pin-verify"
-[ "$before" = "$(tree_sum)" ] && ok || bad "B3 the apply changed the tree"
+[ "$before" = "$(tree_sum)" ] && ok || bad "B3 U8 the apply changed the tree"
 [ -z "$(ls -A "$TMPDIR")" ] && ok || bad "B3 \$TMPDIR is not empty: $(ls -A "$TMPDIR")"
 grep -qxF "selfhost-install: fly image acme-hub/base: the build runs on Fly's remote builder (limit 3600 s); apply prints nothing until it ends" <<< "$ERR" && ok || bad "B7 no progress line: $ERR"
+# ── U1: the hub image of the same run ────────────────────────────────────────
+has "RESOURCE fly image acme-hub/hub created from=HARNESS_HUB_BOX" && has "RESOURCE fly machine acme-hub/hub pending(C2c) from=HARNESS_HUB_BOX" && ok || bad "U1 the hub image is not created or the machine is not pending(C2c): $OUT"
+grep -qF 'pending(C2b)' <<< "$OUT" && bad "U1 a row prints pending(C2b): $OUT" || ok
+href=$(awk -F'\t' '$1 == "fly" && $2 == "image" && $3 == "acme-hub/hub" { print $4 }' "$ST/ledger.tsv")
+[[ "$href" =~ ^registry\.fly\.io/acme-hub:hub-[0-9]{8}T[0-9]{6}Z$ ]] && [ "${href##*:hub-}" = "${ref##*:base-}" ] && ok || bad "U1 the hub ledger id is '$href' (base '$ref')"
+deploy_args hub; re=' --dockerfile [^ ]*/hub-image/ctx/fly/hub/Dockerfile '
+[[ "$DA" =~ $re ]] && [[ "${DA##* }" == */hub-image/ctx ]] && [[ "$DL" == *'|under=timeout 1800' ]] && ok || bad "U1 the hub deploy: $DL"
+[ "$(nargs)" = 3 ] && [[ "$DA" == *" --build-arg HUB_BASE_IMAGE=$ref --build-arg FLYCTL_VERSION=$(pv flyctl) --build-arg PNPM_VERSION=$(pv pnpm) "* ]] && ok || bad "U1 want the 3 hub build arguments: $DA"
+[ "$(cat "$FLY_CLOUD/builds/hub.files" 2>/dev/null)" = $'fly/hub/Dockerfile\nfly/hub/entrypoint.sh' ] && ok || bad "U1 the hub context: $(cat "$FLY_CLOUD/builds/hub.files" 2>/dev/null)"
+[ "$(grep -c "the build runs on Fly's remote builder" <<< "$ERR")" = 2 ] && grep -qxF "selfhost-install: fly image acme-hub/hub: the build runs on Fly's remote builder (limit 1800 s); apply prints nothing until it ends" <<< "$ERR" && ok || bad "U1 want 1 progress line per build: $ERR"
+# ── U5: the same command again, with no token and no pins file ──────────────
+n=$(calls_n); rm -f "$P"
+OUT=$(bash "$BT/bin/selfhost-install.sh" --config "$D/selfhost.conf" --apply --state "$ST" 2>"$D/err"); RC=$?
+[ "$RC" = 0 ] && [ "$(calls_n)" = "$n" ] && has "RESOURCE fly image acme-hub/hub recorded from=HARNESS_HUB_BOX" && ok || bad "U5 rc=$RC calls=$(calls_n) (was $n), want 0 and no call ($(cat "$D/err"))"
 
 # ── B4: fly/Dockerfile with a bad bake-flyctl block ──────────────────────────
-for v in noclose nomarker twice after; do
+for v in noclose nomarker twice after unclosed; do
   case "$v" in
+    unclosed) cat "$REPO/fly/Dockerfile"; echo '# >>> project-x' ;;
     noclose)  sed '/^# <<< bake-flyctl$/d' "$REPO/fly/Dockerfile" ;;
     nomarker) sed '/^# [<>]\{3\} bake-flyctl$/d' "$REPO/fly/Dockerfile" ;;
     twice)    cat "$REPO/fly/Dockerfile"; sed -n '/^# >>> bake-flyctl$/,/^# <<< bake-flyctl$/p' "$REPO/fly/Dockerfile" ;;
@@ -324,6 +355,7 @@ for v in noclose nomarker twice after; do
   esac > "$BT/fly/Dockerfile"
   want='fly/Dockerfile does not hold exactly 1 "# >>> bake-flyctl" line with 1 "# <<< bake-flyctl" line after it'
   [ "$v" != after ] || want='fly/Dockerfile names /root/.fly/bin outside its bake-flyctl block, and fly/hub/Dockerfile refuses a base that has a flyctl there'
+  [ "$v" != unclosed ] || want='fly/Dockerfile: the project blocks cannot be cut'
   fresh "b4$v"; pins_valid "$P"; in_tree "$BT"
   [ "$RC" = 5 ] && grep -qF 'fly image acme-hub/base: copy failed (rc 1)' <<< "$ERR" && grep -qxF "  $want" <<< "$ERR" && ok || bad "B4 $v: rc=$RC ($ERR)"
   { grep -q '^deploy ' "$FLY_LOG" || grep -q $'^fly\timage\t' "$ST/ledger.tsv"; } && bad "B4 $v: a deploy ran or an image was recorded" || ok
@@ -333,7 +365,8 @@ cp "$REPO/fly/Dockerfile" "$BT/fly/Dockerfile"
 # ── B5, B6: a deploy that fails, an output with no image line ────────────────
 fresh b5; pins_valid "$P"; echo deploy > "$FLY_CLOUD/fail"; in_tree "$BT"
 [ "$RC" = 5 ] && grep -qF 'fly image acme-hub/base: build failed' <<< "$ERR" && grep -qF 'token=***' <<< "$ERR" && ok || bad "B5 rc=$RC, want 5 at build with the token masked ($ERR)"
-grep -qF -- "$FTOKEN" <<< "$OUT$ERR" && bad "B5 the token is in the output" || ok
+grep -qF -- "$FTOKEN" <<< "$OUT$ERR" && bad "B5 U6 the token is in the output" || ok
+grep -qF -- "$FTOKEN" "$FLY_LOG" && bad "B5 U6 the token is in an argument" || ok
 grep -q $'^fly\timage\t' "$ST/ledger.tsv" && bad "B5 a failed build was recorded" || ok
 rm "$FLY_CLOUD/fail"; in_tree "$BT"
 [ "$RC" = 0 ] && has "RESOURCE fly image acme-hub/base created from=HARNESS_HUB_BOX" && ok || bad "B5 the same command again: rc=$RC ($ERR)"
@@ -354,6 +387,27 @@ ls_=$(grep -n '^SUMMARY ' <<< "$ALL" | cut -d: -f1)
 # ── B8: 1 more manifest row and its pin ──────────────────────────────────────
 fresh b8; pins_valid "$P"; echo 'zig=1.2.3' >> "$P"; in_tree "$N9T"; deploy_args
 [ "$RC" = 0 ] && [[ "$DA" == *" --build-arg ZIG_VERSION=1.2.3 "* ]] && [ "$(nargs)" = 11 ] && ok || bad "B8 rc=$RC, want 0 and 11 --build-arg with ZIG_VERSION ($DA $ERR)"
+
+# ── B9: a build that runs into its time limit ────────────────────────────────
+fresh b9; pins_valid "$P"; printf 'deploy\n124\n' > "$FLY_CLOUD/silent"; in_tree "$BT"
+[ "$RC" = 5 ] && grep -qF 'fly image acme-hub/base: build failed (rc 124)' <<< "$ERR" && grep -qxF '  The build ran into its time limit of 3600 s. A rerun starts a new build.' <<< "$ERR" && ok || bad "B9 rc=$RC, want 5 at build with the limit named ($ERR)"
+grep -q $'^fly\timage\t' "$ST/ledger.tsv" && bad "B9 a build that ran into its limit was recorded" || ok
+
+# ── U2-U4, U6: the hub row on its own ────────────────────────────────────────
+deploys() { grep -c '^deploy ' "$FLY_LOG"; }
+fresh u2; hub_seeded; pins_valid "$P"; b0=registry.fly.io/acme-hub:base-20261004T000000Z
+printf 'fly\timage\tacme-hub/base\t%s\t2026-10-04T00:00:00Z\n' "$b0" >> "$ST/ledger.tsv"; in_tree "$BT"; deploy_args hub
+[ "$RC" = 0 ] && [ "$(deploys)" = 1 ] && [[ "$DA" == *" --build-arg HUB_BASE_IMAGE=$b0 "* ]] && ok || bad "U2 rc=$RC deploys=$(deploys), want 0 and 1 deploy FROM $b0 ($DL $ERR)"
+fresh u3; pins_valid "$P"; printf 'deploy\n2\n' > "$FLY_CLOUD/failnth"; in_tree "$BT"; U6O="$OUT$ERR"
+[ "$RC" = 5 ] && grep -qF 'fly image acme-hub/hub: build failed (rc 1)' <<< "$ERR" && ok || bad "U3 rc=$RC, want 5 at the hub build ($ERR)"
+[ "$(grep -c $'^fly\timage\t' "$ST/ledger.tsv")" = 1 ] && grep -q $'^fly\timage\tacme-hub/base\t' "$ST/ledger.tsv" && ok || bad "U3 the ledger: $(cat "$ST/ledger.tsv")"
+in_tree "$BT"; U6O+="$OUT$ERR"
+[ "$RC" = 0 ] && [ "$(deploys)" = 3 ] && [[ "$(grep '^deploy ' "$FLY_LOG" | tail -1)" == *' --image-label hub-'* ]] && ok || bad "U3 the same command again: rc=$RC deploys=$(deploys), want 0 and 1 more, the hub build ($ERR)"
+{ grep -qF -- "$FTOKEN" <<< "$U6O" || grep -qF -- "$FTOKEN" "$FLY_LOG"; } && bad "U3 U6 the token is in an argument or the output" || ok
+grep -v $'^fly-hub-image-base\t' "$REPO/catalog/selfhost/resources.tsv" > "$BT/catalog/selfhost/resources.tsv"
+fresh u4; pins_valid "$P"; in_tree "$BT"
+[ "$RC" = 5 ] && grep -qF 'fly image acme-hub/hub: ids failed (rc 1)' <<< "$ERR" && grep -qxF '  the ledger has no line for fly image acme-hub/base' <<< "$ERR" && [ "$(deploys)" = 0 ] && ok || bad "U4 rc=$RC deploys=$(deploys), want 5 at ids and 0 deploys ($ERR)"
+cp "$REPO/catalog/selfhost/resources.tsv" "$BT/catalog/selfhost/resources.tsv"
 
 [ -s "$T/forbidden.log" ] && bad "a forbidden command ran: $(head -3 "$T/forbidden.log")" || ok
 echo "selfhost-install-apply-fly-image.bh-4081: $PASS passed, $FAIL failed"
