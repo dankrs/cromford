@@ -388,7 +388,7 @@ grep -qF 'FLY_API_TOKEN' "$G" && grep -qF 'flyctl' "$G" && ok || bad "D1 the gui
 for k in SELFHOST_HUB_REGION SELFHOST_HUB_VM_SIZE SELFHOST_HUB_VM_MEMORY_MB SELFHOST_HUB_VOLUME_GB SELFHOST_HUB_SSH_PUBKEY; do
   grep -qF "$k" "$G" && ok || bad "D1 the guide does not name $k"
 done
-grep -qF 'pending(C2b)' "$G" && grep -qF 'pending(C2c)' "$G" && ok || bad "D1 the guide does not say which hub rows are not built"
+grep -qF 'pending(C2c)' "$G" && ok || bad "D1 the guide does not say which hub row is not built"
 grep -qF 'catalog/fly-prices.json' "$G" && ok || bad "D1 the guide does not say where the price of a size comes from"
 bash "$SH" --help | grep -qF 'FLY_API_TOKEN' && ok || bad "D1 --help does not name the Fly token"
 bash "$SH" --help | tail -1 | grep -q '^Exit: ' && ok || bad "D1 --help does not end at the Exit line"

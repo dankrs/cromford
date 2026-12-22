@@ -1,8 +1,9 @@
 # catalog/selfhost/resources.tsv — BH-4081: every resource a self-host install
 # creates in the operator's OWN accounts. Read by bin/selfhost-install.sh, which
 # prints the plan from it (dry-run). --apply builds its d1, kv, r2 and 3 worker rows,
-# and, with hub=fly, the hub's fly app and volume rows (FLY_API_TOKEN). The 2 hub image
-# rows print pending(C2b) and the hub machine row pending(C2c).
+# and, with hub=fly, the hub's fly app and volume rows (FLY_API_TOKEN) and the
+# 2 hub image rows (tool versions from hub-image.pins). The hub machine row
+# prints pending(C2c).
 #
 # Columns, TAB-separated, '#' lines and blank lines ignored:
 #   id        unique row id; named on SECRET needed-by= lines

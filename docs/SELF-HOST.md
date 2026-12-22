@@ -17,8 +17,8 @@ The step that creates resources (`--apply`) is built for the Cloudflare
 storage and the 3 workers: the 2 D1 databases, the watchdog KV namespace,
 the R2 bucket, and the `harness-jobs`, `harness-locks` and `harness-watchdog`
 workers. With `SELFHOST_HUB=fly` it also creates the hub's Fly app and the
-hub's Fly volume. It does not build the hub image or the hub machine yet, so
-there is no hub to log in to after this stage. It does not create the console,
+hub's Fly volume, and builds the 2 hub images. It does not create the hub
+machine yet, so there is no hub to log in to after this stage. It does not create the console,
 the build pool, or the GitHub, model and chat connections. It sets no worker
 secret.
 
@@ -26,8 +26,8 @@ So the dry-run is how you prove your settings are complete. Creating the
 other resources is still done by hand, and
 [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md) walks through that. This page links
 to it and doesn't repeat it.
-The hub image and the hub machine are the exception. A later version of the
-installer builds them, so do not build them by hand.
+The hub machine is the exception. A later version of the installer creates
+it, so do not create it by hand.
 
 ## 2. What you need
 
@@ -77,6 +77,23 @@ figures. Here's what your bill scales with:
 - The build pool: one Fly app and one volume per project when `SELFHOST_POOL=fly`.
 - Model spend, which is per call. This is the part the caps in section 8 hold down.
 - The Cloudflare resources above. They're small, but they're on your account.
+
+**The pins file (a Fly hub only).** Apply builds the 2 hub images with the
+tool versions of a file that you write: `hub-image.pins`, in the folder of
+your settings file. Apply reads it only when a hub image row is not in your
+ledger. Make it in the root of your clone, next to `selfhost.conf` (section 3):
+
+```bash
+cp env-templates/selfhost-hub-image.pins.example hub-image.pins
+```
+
+Then write a version after each `=`. Each line is `name=x.y.z`: 3 numbers
+with dots and no leading `v`. Each of the 12 names of the template needs 1
+line. A line that starts with `#` and a blank line are ignored. The comment
+above each name says where the releases of that tool are published. The
+installer looks no version up, and it checks only the form of a value. You
+choose each version. A version that nobody built into these images before can
+fail the build.
 
 ## 3. Fork, clone, configure
 
@@ -229,10 +246,10 @@ is malformed.
 ## 5. Install
 
 `--apply` creates the Cloudflare storage rows of your plan, deploys the 3
-workers, and, when `SELFHOST_HUB=fly`, creates the hub's Fly app and volume.
-Every other row is still built by hand from your dry-run plan,
-following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md), except the hub's 2 Fly
-image rows and its Fly machine row (see below). The plan gives you the
+workers, and, when `SELFHOST_HUB=fly`, creates the hub's Fly app and volume
+and builds the 2 hub images. Every other row is still built by hand from your
+dry-run plan, following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md), except
+the hub's Fly machine row (see below). The plan gives you the
 exact names, env lines and secret names to use.
 
 Put a Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN`.
@@ -342,11 +359,43 @@ What to know about these rows:
 - A rerun makes no call for a row that the ledger lists.
 - The ledger id of the app row is the app name. The ledger id of the volume
   row is the id that Fly gave the volume.
-- The 2 image rows (`<HARNESS_HUB_BOX>/base` and `<HARNESS_HUB_BOX>/hub`) print
-  `pending(C2b)`. The machine row prints `pending(C2c)`. The next versions of
-  the installer build these 3 rows. This guide has no procedure to build them
-  by hand, so do not build them by hand. The `fly` rows of the build pool
-  print `pending(pool)`. Build them by hand.
+- The machine row prints `pending(C2c)`. The next version of the installer
+  creates it. This guide has no procedure to create it by hand, so do not
+  create it by hand. The `fly` rows of the build pool print `pending(pool)`.
+  Build them by hand.
+
+**The 2 hub images.** These 2 rows run only when `SELFHOST_HUB=fly`, after the
+app and the volume. They need the pins file of section 2 and the Fly tools
+above.
+
+- The base image, `<HARNESS_HUB_BOX>/base`, is the pool builder image of
+  `fly/Dockerfile`. Its build cuts the project blocks and the `bake-flyctl`
+  block from that file, so the base image of this hub has no `flyctl` in
+  `/root/.fly/bin`. The hub image installs its own `flyctl`.
+- The hub image, `<HARNESS_HUB_BOX>/hub`, is `fly/hub/Dockerfile`, built FROM
+  the base image that your ledger names. It gets the `flyctl` and `pnpm` pins.
+
+Each build copies its files to a temp folder: `fly/` for the base image, and
+only `fly/hub/Dockerfile` and `fly/hub/entrypoint.sh` for the hub image. Apply
+changes no file of your clone. Each build is 1 call to Fly's remote builder:
+
+```text
+flyctl deploy --app <app> --config <file> --dockerfile <file> --build-only --push --remote-only --image-label <label> --build-arg <name>=<version> ... <folder>
+```
+
+The label is `base-<stamp>` or `hub-<stamp>`, where the stamp is the UTC
+time at the start of the run, for example `20261222T101500Z`. The build output
+(stdout or stderr) must have the line `image: registry.fly.io/<app>:<label>`.
+Apply then appends that image ref to the ledger as the row's id.
+
+A build can take a long time. Before each build, apply prints 1 line on
+stderr, `selfhost-install: fly image <name>: the build runs on Fly's remote builder (limit <n> s); apply prints nothing until it ends`.
+Then it prints nothing until the build ends. The limit is 3600 s for the base
+image and 1800 s for the hub image. No real run has built the images, so the
+build time and the cost of the 2 builds are not known.
+
+A changed pins file does nothing for an image row that your ledger lists. The
+row prints `recorded`, and apply builds nothing for it.
 
 **The Fly token.** Fly's page on tokens, <https://docs.fly.io/security/tokens>,
 says this:
@@ -375,19 +424,20 @@ shell.
 Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The storage rows
 print first. The action says what happened to the row:
 
-- `created`: this run created it (a storage row, the hub's Fly app or the hub's Fly volume).
+- `created`: this run created it (a storage row, the hub's Fly app, the hub's Fly volume or a hub image).
 - `deployed`: this run deployed the worker. If your account already had a
   worker with the same name, the deploy replaced its code and bindings.
 - `exists`: your account already had it. Apply did not change it.
 - `recorded`: your ledger already had it. Apply made no call for it.
 - `skip(<term>)`: a setting turns the row off.
 - `pending(<slice>)`: a later version of the installer creates it. Do not
-  build a `pending(C2b)` or `pending(C2c)` row by hand. Build every other
+  create a `pending(C2c)` row by hand. Build every other
   `pending` row by hand today.
 - `failed`: a Cloudflare call or the ledger write failed, or a Fly call
   failed, or a local step of a worker row failed: `ids`, `copy`, `config`, `compose` (a generator),
   `install` (`npm ci`), or the local check of `schema` (no `schema.sql`, or
-  0 statements). Apply stops at this row and prints the cause.
+  0 statements). An image row can also fail at `ids`, `copy` or
+  `push check`. Apply stops at this row and prints the cause.
 
 Apply appends one line to `<state-dir>/ledger.tsv` for each `created`,
 `deployed` and `exists` row, as soon as the provider confirms it. It never
@@ -452,7 +502,9 @@ Exit codes of `--apply`: 0 means every row that apply builds is done, 4 means it
 before any call (no token, no `npx`, no `timeout`, or the state path is a
 file; for the `harness-jobs` row also no `npm`, no `jq`, a generator absent,
 or no GNU `find`; for a Fly row also no `FLY_API_TOKEN`, no `flyctl` and no
-`fly`, no `jq`, or a blank size, region or volume setting), 5 means a row
+`fly`, no `jq`, or a blank size, region or volume setting; for a hub image
+row also a pins file that is absent or bad, or a source file that is absent
+or has CRLF line ends), 5 means a row
 failed. Codes 1, 2 and 3 mean the same as in section 4. The preflight asks
 for a token only for a provider that has a row to build, so a rerun over a
 full ledger needs no token.
@@ -541,8 +593,8 @@ bin/selfhost-install.sh --config selfhost.conf --dry-run
 
 The dry-run created nothing, so there's nothing to undo from it. `--apply`
 created the Cloudflare storage rows, the workers `harness-jobs`,
-`harness-locks` and `harness-watchdog`, and, for a Fly hub, the Fly app and
-the Fly volume, and `<state-dir>/ledger.tsv` lists each one with its id. For resources you built by hand, the table in section 2 is
+`harness-locks` and `harness-watchdog`, and, for a Fly hub, the Fly app,
+the Fly volume and the 2 hub images, and `<state-dir>/ledger.tsv` lists each one with its id. For resources you built by hand, the table in section 2 is
 the list to delete, filtered by your settings (your dry-run's `RESOURCE` lines
 show exactly which apply to you). Remove them in each provider's dashboard or
 CLI, then delete the secrets under `/etc/harness/env/` on each box. This page
@@ -656,3 +708,68 @@ same command again. It continues from the failed row.
 - Step `ledger write`: Fly confirmed, and the append to `ledger.tsv` failed.
   Fix: make the state dir writable and run the command again. It finds the app
   or the volume by lookup and records it as `exists`.
+
+**`--apply refused, nothing was created:` and a line about the pins file.**
+Apply makes no call and exits 4. `<file>` is `hub-image.pins` in the folder
+of your settings file. A line names a line number and a pin name, never a
+value of the file. The lines are:
+
+- `<file> is absent (the hub image rows need it; copy env-templates/selfhost-hub-image.pins.example)`.
+  Fix: make the file as section 2 says.
+- `<file> cannot be read`. The path is a folder, or you cannot read the file.
+- `<file> line <n>: no name=x.y.z form`. The line has no `=`, or its name has
+  a character that is not `a-z`, `0-9` or `_`.
+- `<file> line <n>: <name> is not a pin name`. The template does not have
+  that name.
+- `<file> line <n>: <name> is set twice`. Delete 1 of the 2 lines.
+- `<file> line <n>: the value of <name> is not x.y.z (3 numbers with dots, no leading v)`.
+  A copy of the template that you did not fill in gives this line for each
+  of the 12 names.
+- `<file>: <name> has no line`. Add a line for that name.
+- `<path> is absent (the hub image rows are built from it)`, where `<path>`
+  is `bin/lib/bake-deps.sh`, `fly/Dockerfile`, `fly/hub/Dockerfile` or
+  `fly/hub/entrypoint.sh`. Fix: restore the file with `git checkout -- <path>`.
+- `bin/lib/bake-deps.sh gives no pin name (the hub image rows are built from it)`.
+  Fix: restore the file with git.
+- `<path> has CRLF line ends (build the hub image from a checkout with LF line ends)`.
+  A checkout on Windows can have CRLF line ends. Fix: run apply from a clone
+  with LF line ends, for example a clone in WSL2.
+
+Correct every line of the message, then run the same command again.
+
+**A hub image row prints `failed`.** The line on stderr is
+`selfhost-install: fly image <name>: <step> failed (rc <n>)`, then the cause
+or the last 20 lines of the build output, with your token masked. A failed
+image row writes no ledger line. So the same command runs the row again, and
+a build of that row runs again with a new label.
+
+- Step `ids`: no call was made. The texts are
+  `the ledger has no line for fly image <HARNESS_HUB_BOX>/base` and
+  `apply has no build for the image row <name>`. The base row runs before the
+  hub row, so the first text means that your catalog has no base row. The
+  second means that the catalog has an image row of the hub that is not
+  `base` or `hub`. Fix: restore `catalog/selfhost/resources.tsv` with git.
+- Step `copy`: no call was made. The texts are
+  `cannot copy fly/ to the temp folder`, `cannot copy fly/hub/ to the temp folder`,
+  `fly/Dockerfile: the project blocks cannot be cut`,
+  `fly/Dockerfile does not hold exactly 1 "# >>> bake-flyctl" line with 1 "# <<< bake-flyctl" line after it`
+  and
+  `fly/Dockerfile names /root/.fly/bin outside its bake-flyctl block, and fly/hub/Dockerfile refuses a base that has a flyctl there`.
+  Fix: free disk space for the temp folder, or restore `fly/Dockerfile` with git.
+- Step `build`: `flyctl deploy` ended with an rc that is not 0. Read the
+  build output under the line, for example for a version of the pins file
+  that does not exist, and correct the cause. With rc 124 the build ran into
+  its limit, and the last line is
+  `The build ran into its time limit of <n> s. A rerun starts a new build.`
+  With rc 124 it is not known whether Fly finishes the build and pushes the
+  image. Apply does not use an image of a failed build.
+- Step `push check`: the build ended with rc 0, and its output has no
+  `image: registry.fly.io/<app>:<label>` line. The text is
+  `the build ended with rc 0 and its output has no "image: <ref>" line; nothing was recorded`.
+  Fly can have the image, and apply does not know it. The same command builds
+  again and reads the output again. If the row fails at this step again, your
+  `flyctl` does not print the image line in the form that apply reads, and
+  this version of the installer cannot record the image.
+- Step `ledger write`: the build pushed the image, and the append to
+  `ledger.tsv` failed. Fix: make the state dir writable and run the same
+  command again. It builds the image again, with a new label.

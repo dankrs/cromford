@@ -22,8 +22,9 @@
 #   N6  the valid file with CRLF, a byte order mark, trailing blanks, comment
 #       lines and blank lines: rc 0
 #   N7  the settings file and the pins file in a folder with a space, a fresh
-#       state per run: the hub image is created with an absolute --config, and
-#       with `cd` there and `--config ./selfhost.conf` or `--config selfhost.conf`
+#       state per run: the hub image is created with an absolute --config from
+#       the suite's own working folder, and with `cd` there and
+#       `--config ./selfhost.conf` or `--config selfhost.conf`
 #   N8  both image rows are in the ledger and there is no pins file: rc 0.
 #       A VM hub and no pins file: rc 0
 #   N9  a tree whose bin/lib/bake-deps.sh has 1 more manifest row: rc 4, that
@@ -66,9 +67,13 @@
 #   U6  the token is in no call and no output of U1, B5 and U3
 #   U7  a VM hub: the 5 hub rows print skip(hub=fly)
 #   U8  the tree is the same byte for byte after U1 (B3)
+#   U9  a third image row <hub>/x: rc 5 at ids, "apply has no build", 0 deploys
+#   D1  the guide, --help, the template and the catalog header name the pins
+#       file or the hub images; the guide has pending(C2c) and no pending(C2b)
 #
 # N2, N6 and N7 also seed the app and the volume, in the ledger and in the fake
-# account, and assert rc 0 and the stderr text only, not a call count.
+# account. N2 and N6 assert rc 0 and the stderr text only, N7 rc 0 and the
+# created hub image line. None of them asserts a call count.
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-install-apply-fly-image.bh-4081-test.sh
 set -uo pipefail
@@ -243,7 +248,8 @@ fresh n6b; hub_seeded; pins_valid "$D/p.lf"; { printf '\357\273\277'; cat "$D/p.
 # A fresh state per run, so each run has image rows to build and reads the pins file.
 for cf in "$T/n7/my install/selfhost.conf" ./selfhost.conf selfhost.conf; do
   fresh 'n7/my install'; hub_seeded; pins_valid "$P"
-  OUT=$(cd "$D" && FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$cf" --apply --state "$ST" 2>"$D/err"); RC=$?
+  wd="$D"; [ "${cf#/}" = "$cf" ] || wd=.   # the absolute form runs from the suite's own folder
+  OUT=$(cd "$wd" && FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$cf" --apply --state "$ST" 2>"$D/err"); RC=$?
   [ "$RC" = 0 ] && has "RESOURCE fly image acme-hub/hub created from=HARNESS_HUB_BOX" && ok || bad "N7 --config $cf in a folder with a space: rc=$RC, want 0 and the hub image created ($(cat "$D/err"))"
 done
 
@@ -344,7 +350,7 @@ n=$(calls_n); rm -f "$P"
 OUT=$(bash "$BT/bin/selfhost-install.sh" --config "$D/selfhost.conf" --apply --state "$ST" 2>"$D/err"); RC=$?
 [ "$RC" = 0 ] && [ "$(calls_n)" = "$n" ] && has "RESOURCE fly image acme-hub/hub recorded from=HARNESS_HUB_BOX" && ok || bad "U5 rc=$RC calls=$(calls_n) (was $n), want 0 and no call ($(cat "$D/err"))"
 
-# ── B4: fly/Dockerfile with a bad bake-flyctl block ──────────────────────────
+# ── B4: a bad bake-flyctl block, or an unclosed project block ───────────────
 for v in noclose nomarker twice after unclosed; do
   case "$v" in
     unclosed) cat "$REPO/fly/Dockerfile"; echo '# >>> project-x' ;;
@@ -408,6 +414,26 @@ grep -v $'^fly-hub-image-base\t' "$REPO/catalog/selfhost/resources.tsv" > "$BT/c
 fresh u4; pins_valid "$P"; in_tree "$BT"
 [ "$RC" = 5 ] && grep -qF 'fly image acme-hub/hub: ids failed (rc 1)' <<< "$ERR" && grep -qxF '  the ledger has no line for fly image acme-hub/base' <<< "$ERR" && [ "$(deploys)" = 0 ] && ok || bad "U4 rc=$RC deploys=$(deploys), want 5 at ids and 0 deploys ($ERR)"
 cp "$REPO/catalog/selfhost/resources.tsv" "$BT/catalog/selfhost/resources.tsv"
+
+# ── U9: an image row that apply has no build for ─────────────────────────────
+fresh u9; hub_seeded; pins_valid "$P"
+awk -F'\t' '$1 == "fly-hub-image-base" { print "fly-hub-image-x\tfly\timage\t${HARNESS_HUB_BOX}/x\tHARNESS_HUB_BOX\thub=fly\tFLY_API_TOKEN\tA row with no build." } { print }' \
+  "$REPO/catalog/selfhost/resources.tsv" > "$D/resources.tsv"
+OUT=$(SELFHOST_CATALOG="$D/resources.tsv" FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$D/selfhost.conf" --apply --state "$ST" 2>"$D/err"); RC=$?; ERR=$(cat "$D/err")
+[ "$RC" = 5 ] && grep -qF 'fly image acme-hub/x: ids failed (rc 1)' <<< "$ERR" && grep -qxF '  apply has no build for the image row acme-hub/x' <<< "$ERR" && ok || bad "U9 rc=$RC, want 5 at ids with the cause ($ERR)"
+[ "$(deploys)" = 0 ] && ! grep -q $'^fly\timage\t' "$ST/ledger.tsv" && ok || bad "U9 deploys=$(deploys), or an image was recorded: $(cat "$ST/ledger.tsv")"
+
+# ── D1: the guide, --help, the template and the catalog say what apply builds ─
+G="$REPO/docs/SELF-HOST.md"
+grep -qF 'hub-image.pins' "$G" && grep -qF 'env-templates/selfhost-hub-image.pins.example' "$G" && ok || bad "D1 the guide does not name the pins file and its template"
+grep -qF 'pending(C2c)' "$G" && ! grep -qF 'pending(C2b)' "$G" && ok || bad "D1 the guide does not hold pending(C2c), or still holds pending(C2b)"
+HELP=$(bash "$SH" --help)
+grep -qF 'hub-image.pins' <<< "$HELP" && [[ "$(tail -1 <<< "$HELP")" == 'Exit: '* ]] && ok || bad "D1 --help does not name hub-image.pins or does not end at the Exit line"
+grep -qF 'pending(C2b)' <<< "$HELP" && bad "D1 --help still says pending(C2b)" || ok
+for f in "$TPL" "$REPO/catalog/selfhost/resources.tsv"; do
+  hd=$(awk '!/^#/ { exit } { print }' "$f")
+  grep -qF 'hub image' <<< "$hd" && ! grep -qF 'pending(C2b)' <<< "$hd" && ok || bad "D1 the header of $f does not name the hub images, or says pending(C2b)"
+done
 
 [ -s "$T/forbidden.log" ] && bad "a forbidden command ran: $(head -3 "$T/forbidden.log")" || ok
 echo "selfhost-install-apply-fly-image.bh-4081: $PASS passed, $FAIL failed"

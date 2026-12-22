@@ -6,10 +6,10 @@
 # the plan. It makes no network call and writes nothing. --apply creates the
 # Cloudflare storage rows (2 D1 databases, the watchdog KV namespace, the R2
 # bucket) and deploys 3 workers. With SELFHOST_HUB=fly it also creates the
-# hub's Fly app and volume. Every other row prints `pending(<slice>)`: a
-# later version builds it. The SETTING rows are written by bin/load-project.sh
-# --claude-auth/--runner-lock and by the console screen Settings > hub >
-# PROJECT ACCOUNTS.
+# hub's Fly app and volume and builds the 2 hub images. Every other row prints
+# `pending(<slice>)`: a later version builds it. The SETTING rows are written
+# by bin/load-project.sh --claude-auth/--runner-lock and by the console screen
+# Settings > hub > PROJECT ACCOUNTS.
 #
 # Usage:
 #   bin/selfhost-install.sh --config <file> [--dry-run] [--state <dir>]
@@ -46,8 +46,17 @@
 #                token is read from the environment variable FLY_API_TOKEN only
 #                and is never printed. Apply takes it out of its own
 #                environment at the start and sets it on `timeout ... flyctl` only. A Fly row
-#                needs flyctl (or fly), jq and timeout on PATH. The 2 hub image
-#                rows print pending(C2b) and the hub machine row pending(C2c).
+#                needs flyctl (or fly), jq and timeout on PATH.
+#                With SELFHOST_HUB=fly, apply also builds the 2 hub images on
+#                Fly's remote builder, with the tool versions of
+#                hub-image.pins in the folder of --config (copy
+#                env-templates/selfhost-hub-image.pins.example). The base
+#                image is built from a temp copy of fly/, with the project
+#                blocks and the bake-flyctl block cut from fly/Dockerfile
+#                (limit 3600 s). The hub image is built from a temp copy of
+#                fly/hub/Dockerfile and fly/hub/entrypoint.sh, FROM the base
+#                image of the ledger (limit 1800 s). No file of this tree
+#                changes. The hub machine row prints pending(C2c).
 #
 # The resource list is catalog/selfhost/resources.tsv (SELFHOST_CATALOG
 # overrides the path). The settings file is read as data, never sourced: an
@@ -83,7 +92,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CATALOG="${SELFHOST_CATALOG:-$ROOT/catalog/selfhost/resources.tsv}"
 CONFIG=""; STATE=""; MODE=dry-run; SAW_DRY=""
 
-usage() { sed -n '2,78p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,87p' "$0" | sed 's/^# \{0,1\}//'; }
 die_usage() { echo "selfhost-install: $1" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
@@ -724,7 +733,10 @@ img_build() {
   fly_build "$t" deploy --app "$app" --config "$toml" --dockerfile "$df" --build-only --push --remote-only \
     --image-label "$label" ${ba[@]+"${ba[@]}"} "$ctx" || {
     FAIL_RC=$?
-    [ "$FAIL_RC" != 124 ] || CF_OUT+="${CF_OUT:+$'\n'}The build ran into its time limit of $t s. A rerun starts a new build."
+    if [ "$FAIL_RC" = 124 ]; then
+      [ -z "$CF_OUT" ] || CF_OUT+=$'\n'
+      CF_OUT+="The build ran into its time limit of $t s. A rerun starts a new build."
+    fi
     return 1; }
   FAIL_STEP="push check"
   case "$CF_OUT"$'\n' in
@@ -743,8 +755,9 @@ apply_fly_image() {
   local name="$2" d nm arg out base
   local ba=()
   ACT=failed; FAIL_RC=1; CF_OUT=""
-  if [ "$name" = "${name%/*}/hub" ]; then
-    FAIL_STEP=ids
+  FAIL_STEP=ids
+  case "${name##*/}" in hub|base) ;; *) CF_OUT="apply has no build for the image row $name"; return ;; esac
+  if [ "${name##*/}" = hub ]; then
     base=$(ledger_id fly image "${name%/*}/base")
     [ -n "$base" ] || { CF_OUT="the ledger has no line for fly image ${name%/*}/base"; return; }
     FAIL_STEP=copy
