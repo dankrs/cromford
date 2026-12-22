@@ -849,7 +849,7 @@ Either way, the project builds nothing until an issue is labeled `ai-build`.
 
 ## The hub
 
-For a Fly hub, `bin/selfhost-install.sh --apply` creates the hub's Fly app and volume. See [SELF-HOST.md section 5](SELF-HOST.md#5-install). It does not build the hub image or the machine yet.
+For a Fly hub, `bin/selfhost-install.sh --apply` creates the hub's Fly app and volume and builds the 2 hub images from the pins file. See [SELF-HOST.md section 5](SELF-HOST.md#5-install). It does not create the machine yet.
 
 One box is the hub. It runs everything a watcher box runs, plus the lanes that
 are about the fleet rather than a project. Each of these appears in

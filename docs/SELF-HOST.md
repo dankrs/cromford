@@ -393,6 +393,9 @@ stderr, `selfhost-install: fly image <name>: the build runs on Fly's remote buil
 Then it prints nothing until the build ends. The limit is 3600 s for the base
 image and 1800 s for the hub image. No real run has built the images, so the
 build time and the cost of the 2 builds are not known.
+Ctrl-C stops `flyctl` and apply. A stopped run records nothing for that row,
+so the next run starts a new build. It is not known whether Fly's builder goes
+on with a build after `flyctl` stopped.
 
 A changed pins file does nothing for an image row that your ledger lists. The
 row prints `recorded`, and apply builds nothing for it.
@@ -768,12 +771,24 @@ a build of that row runs again with a new label.
   With rc 124 it is not known whether Fly finishes the build and pushes the
   image. Apply does not use an image of a failed build.
 - Step `push check`: the build ended with rc 0, and its output has no
-  `image: registry.fly.io/<app>:<label>` line. The text is
+  `image: registry.fly.io/<app>:<label>` line. The last line is
   `the build ended with rc 0 and its output has no "image: <ref>" line; nothing was recorded`.
-  Fly can have the image, and apply does not know it. The same command builds
-  again and reads the output again. If the row fails at this step again, your
-  `flyctl` does not print the image line in the form that apply reads, and
-  this version of the installer cannot record the image.
+  The lines above it are the end of the build output, up to 19 lines. Look
+  there for the `image:` line that `flyctl` printed. Read them before you run
+  any command again: a rerun costs 1 more full build, and the same `flyctl`
+  prints the line in the same form. From apply's side it is not known whether
+  Fly holds the image. If the output shows that Fly pushed the image under
+  another ref, you can add the ledger line of the row by hand, as section 4
+  says: `fly`, `image`, `<name>`, that ref as the id, and a created_at time.
+  Apply then prints the row as `recorded` and does not build it again. For the
+  base row, the hub row then builds FROM that ref.
 - Step `ledger write`: the build pushed the image, and the append to
-  `ledger.tsv` failed. Fix: make the state dir writable and run the same
-  command again. It builds the image again, with a new label.
+  `ledger.tsv` failed. The text is
+  `flyctl built and pushed <ref>, and the ledger has no line for it; the next run builds it again`.
+  Fix: make the state dir writable and run the same command again. It builds
+  the image again, with a new label. To skip that build, add the ledger line
+  of the row by hand with `<ref>` as the id, as for step `push check`.
+
+**`bad interpreter`, or `$'\r': command not found`.** The checkout has CRLF
+line ends, and the installer stops before its preflight with no call. Fix:
+use a checkout with LF line ends, for example a clone in WSL2.

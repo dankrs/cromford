@@ -11,7 +11,8 @@
 #   <args>|token=<set|unset>|access=<same|other|unset>|stdin=<target>|under=<words>
 # <args> is $* on 1 line. access compares FLY_ACCESS_TOKEN with FLY_API_TOKEN.
 # <words> are the first 2 words of the parent's command line (`timeout 120`
-# when the installer runs it under timeout). The stub uses bash builtins only,
+# when the installer runs it under timeout), and a third word after
+# `--foreground` (`timeout --foreground 3600`). The stub uses bash builtins only,
 # so it runs on a PATH that holds few tools.
 #
 # Calls it knows:
@@ -44,6 +45,8 @@
 #   noimage    line 1 is an args prefix: a deploy prints its first and third
 #              line only and exits 0
 #   imgstderr  (the file exists) a deploy prints its image: line on stderr
+#   imgtag     line 1 is a tag: a deploy prints its image: line with that tag
+#              in place of its label
 selfhost_fly_stub() {
   mkdir -p "$1" || return 1
   cat > "$1/flyctl" <<'STUB'
@@ -55,8 +58,9 @@ if [ -n "${FLY_ACCESS_TOKEN:-}" ]; then
   acc=other; [ "$FLY_ACCESS_TOKEN" = "${FLY_API_TOKEN:-}" ] && acc=same
 fi
 if [ /proc/$$/fd/0 -ef /dev/null ]; then sin=/dev/null; else sin=other; fi
-w1=""; w2=""
-{ IFS= read -r -d '' w1; IFS= read -r -d '' w2; } < "/proc/$PPID/cmdline"
+w1=""; w2=""; w3=""
+{ IFS= read -r -d '' w1; IFS= read -r -d '' w2; IFS= read -r -d '' w3; } < "/proc/$PPID/cmdline"
+[ "$w2" != --foreground ] || w2+=" $w3"
 printf '%s|token=%s|access=%s|stdin=%s|under=%s %s\n' "$args" "$tok" "$acc" "$sin" "$w1" "$w2" >> "$FLY_LOG"
 C="$FLY_CLOUD"
 line() { local l=""; IFS= read -r l < "$1"; printf '%s' "$l"; }
@@ -158,6 +162,7 @@ case "$args" in
     echo "--> Building image done"
     noimg=""
     if [ -f "$C/noimage" ]; then case "$args" in "$(line "$C/noimage")"*) noimg=1 ;; esac; fi
+    [ ! -f "$C/imgtag" ] || label=$(line "$C/imgtag")
     if [ -z "$noimg" ]; then
       if [ -f "$C/imgstderr" ]; then echo "image: registry.fly.io/$app:$label" >&2; else echo "image: registry.fly.io/$app:$label"; fi
     fi

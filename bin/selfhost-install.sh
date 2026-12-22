@@ -84,7 +84,7 @@
 # failed), the d1, kv and r2 rows first and then the other rows, then
 #   SUMMARY resources=<n> created=<n> deployed=<n> exists=<n> recorded=<n> skipped=<n> pending=<n> failed=<n> live_calls=<n> writes=<n>
 # and, when the plan has SETTING rows, one stderr line that names their writers.
-# Exit: 0 done, 1 settings refused, 2 usage, 3 catalog malformed, 4 apply preflight refused, 5 a provider call failed, a ledger write failed or a local step of a worker row failed.
+# Exit: 0 done, 1 settings refused, 2 usage, 3 catalog malformed, 4 apply preflight refused, 5 a provider call failed, a ledger write failed or a local step of a worker row or a hub image row failed.
 set -uo pipefail
 shopt -u patsub_replacement 2>/dev/null || true   # a `&` in a value stays a `&`
 
@@ -671,8 +671,9 @@ apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, F
 # The 2 hub images are built with the tool versions of the pins file, which the
 # operator writes: hub-image.pins in the folder of the settings file. A refusal
 # names a line number and a pin name, never a value of the file.
-# The value of `$(dirname "$CONFIG")/hub-image.pins`, with no dirname: no tool
-# of the operator's PATH runs before the preflight moves the Fly token.
+# The value of `$(dirname "$CONFIG")/hub-image.pins`, with no dirname: no further
+# tool of the operator's PATH (after the `dirname` of the ROOT= line) runs
+# before the preflight moves the Fly token.
 case "$CONFIG" in */*) PINS_FILE="${CONFIG%/*}/hub-image.pins" ;; *) PINS_FILE="./hub-image.pins" ;; esac
 PIN_NAMES=(); PIN_N=(); PIN_V=(); IMG_STAMP=""
 is_hub_image() {  # is_hub_image <provider> <kind> <name> — rc 0 for a hub image row
@@ -712,9 +713,11 @@ pins_load() {  # pins_load <file> — PIN_N, PIN_V; each problem goes to PRE
 }
 # fly_build <timeout_s> <flyctl args...> — a build on Fly's remote builder.
 # CF_OUT is its stdout and stderr; stdin is /dev/null. The exit code is flyctl's.
+# The token is set as in fly_run. --foreground: a Ctrl-C of the terminal reaches
+# flyctl, so it stops the build and apply.
 fly_build() {
-  local rc
-  CF_OUT=$(fly_run "$@" </dev/null 2>&1); rc=$?
+  local rc t="$1"; shift
+  CF_OUT=$(FLY_API_TOKEN="$FLY_TOKEN" FLY_ACCESS_TOKEN="$FLY_TOKEN" timeout --foreground "$t" "$FLY_BIN" "$@" </dev/null 2>&1); rc=$?
   N_CALLS=$((N_CALLS+1))
   return "$rc"
 }
@@ -741,10 +744,12 @@ img_build() {
   FAIL_STEP="push check"
   case "$CF_OUT"$'\n' in
     *"image: $ref "*|*"image: $ref"$'\n'*) ;;
-    *) FAIL_RC=1; CF_OUT="the build ended with rc 0 and its output has no \"image: $ref\" line; nothing was recorded"; return 1 ;;
+    *) FAIL_RC=1; [ -z "$CF_OUT" ] || CF_OUT+=$'\n'
+       CF_OUT+="the build ended with rc 0 and its output has no \"image: $ref\" line; nothing was recorded"; return 1 ;;
   esac
   # The image is in the registry now. When this append fails, the next run builds it again.
-  ledger_add fly image "$name" "$ref" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return 1; }
+  ledger_add fly image "$name" "$ref" || { FAIL_RC=$?; FAIL_STEP="ledger write"
+    CF_OUT="flyctl built and pushed $ref, and the ledger has no line for it; the next run builds it again"; return 1; }
 }
 # apply_fly_image <row index> <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC, CF_OUT (the detail).
 # The base image is fly/Dockerfile with no project block and no bake-flyctl
@@ -798,7 +803,7 @@ if [ "$MODE" = apply ]; then
   # The Fly token moves to a shell variable that is not exported. This runs
   # before wrangler, npm, the generators or flyctl start; the only tool that
   # runs earlier is the `dirname` of the ROOT= line, from the operator's PATH.
-  # The token is set only on the `timeout ... flyctl` line (fly_run). `unset` first, so a FLY_TOKEN
+  # The token is set only on the `timeout ... flyctl` lines (fly_run, fly_build). `unset` first, so a FLY_TOKEN
   # exported by the shell is not kept.
   unset FLY_TOKEN; FLY_TOKEN="${FLY_API_TOKEN:-}"
   unset FLY_API_TOKEN FLY_ACCESS_TOKEN
@@ -931,7 +936,8 @@ for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
       # replaced, in case a tool printed it.
       end="fix the cause and run the same command again"
       # A Fly volume rerun that does not find the volume creates a second one.
-      case "${R_PROV[$i]} ${R_KIND[$i]} $FAIL_STEP $FAIL_RC" in "fly volume id lookup "*|"fly volume create 124") end="read the lines below before you run any command again" ;; esac
+      # An image rerun after a failed push check is 1 more full build.
+      case "${R_PROV[$i]} ${R_KIND[$i]} $FAIL_STEP $FAIL_RC" in "fly volume id lookup "*|"fly volume create 124"|"fly image push check "*) end="read the lines below before you run any command again" ;; esac
       echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; $end" >&2
       tok="${CLOUDFLARE_API_TOKEN:-}"
       [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
