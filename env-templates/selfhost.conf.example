@@ -51,6 +51,20 @@ SELFHOST_HUB=
 SELFHOST_HUB_HOST=
 # Your Fly org, needed when the hub or the pool is on Fly.
 FLY_ORG=
+# The Fly region of the hub app and its volume, a 3-letter code such as iad.
+# No default: the region sets the price and the latency.
+SELFHOST_HUB_REGION=
+# The hub machine's size name, such as shared-cpu-4x (see the Fly pricing page).
+# No default: the size sets the bill.
+SELFHOST_HUB_VM_SIZE=
+# The hub machine's memory in MB, a whole number such as 8192.
+# No default: the memory sets the bill.
+SELFHOST_HUB_VM_MEMORY_MB=
+# The hub volume's size in GB, a whole number such as 50.
+# No default: the size sets the bill.
+SELFHOST_HUB_VOLUME_GB=
+# The whole line of your .pub file (type, key, comment). A public key is not a secret.
+SELFHOST_HUB_SSH_PUBKEY=
 # fly = one Fly build app per project, local = builds run on the hub.
 SELFHOST_POOL=
 # The projects to watch, space-separated name=owner/repo. name is [a-z0-9-].

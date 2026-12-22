@@ -9,6 +9,9 @@ RESOURCE cloudflare r2 acme-backup create from=BACKUP_S3_BUCKET
 RESOURCE cloudflare pages acme-console create from=CONSOLE_PAGES_PROJECT
 RESOURCE fly app acme-hub create from=HARNESS_HUB_BOX
 RESOURCE fly volume acme-hub/hub_data create from=HARNESS_HUB_BOX
+RESOURCE fly image acme-hub/base create from=HARNESS_HUB_BOX
+RESOURCE fly image acme-hub/hub create from=HARNESS_HUB_BOX
+RESOURCE fly machine acme-hub/hub create from=HARNESS_HUB_BOX
 RESOURCE vm host - skip(hub=vm) from=SELFHOST_HUB_HOST
 RESOURCE fly app builder-alpha create from=SELFHOST_PROJECTS
 RESOURCE fly app builder-beta-two create from=SELFHOST_PROJECTS
@@ -44,8 +47,9 @@ SECRET ADMIN_TOKEN needed-by=cf-worker-locks
 SECRET STAMP_SECRET needed-by=cf-worker-watchdog
 SECRET BACKUP_S3_ACCESS_KEY_ID needed-by=cf-r2-backup
 SECRET BACKUP_S3_SECRET_ACCESS_KEY needed-by=cf-r2-backup
-SECRET FLY_API_TOKEN needed-by=fly-hub-app,fly-hub-volume,fly-pool-app,fly-pool-volume
+SECRET FLY_API_TOKEN needed-by=fly-hub-app,fly-hub-volume,fly-hub-image-base,fly-hub-image,fly-hub-machine,fly-pool-app,fly-pool-volume
+SECRET TS_AUTHKEY_HUB needed-by=fly-hub-machine
 SECRET GH_APP_ID needed-by=gh-app
 SECRET GH_APP_PRIVATE_KEY_FILE needed-by=gh-app
 SECRET CLAUDE_CODE_OAUTH_TOKEN needed-by=model-oauth
-SUMMARY resources=21 create=16 recorded=0 skipped=5 live_calls=0 writes=0
+SUMMARY resources=24 create=19 recorded=0 skipped=5 live_calls=0 writes=0

@@ -51,6 +51,9 @@ which settings turn a row on, `per-project` rows repeat once per project, and
 | cloudflare | pages | `<CONSOLE_PAGES_PROJECT>` | always | `CLOUDFLARE_API_TOKEN` |
 | fly | app | `<HARNESS_HUB_BOX>` | hub=fly | `FLY_API_TOKEN` |
 | fly | volume | `<HARNESS_HUB_BOX>/hub_data` | hub=fly | `FLY_API_TOKEN` |
+| fly | image | `<HARNESS_HUB_BOX>/base` | hub=fly | `FLY_API_TOKEN` |
+| fly | image | `<HARNESS_HUB_BOX>/hub` | hub=fly | `FLY_API_TOKEN` |
+| fly | machine | `<HARNESS_HUB_BOX>/hub` | hub=fly | `FLY_API_TOKEN`, `TS_AUTHKEY_HUB` |
 | vm | host | `<SELFHOST_HUB_HOST>` | hub=vm | none |
 | fly | app | `builder-<project>` | pool=fly, per-project | `FLY_API_TOKEN` |
 | fly | volume | `builder-<project>/builder_data` | pool=fly, per-project | `FLY_API_TOKEN` |
@@ -111,6 +114,11 @@ nothing defaults to someone else's account.
 | `SELFHOST_HUB` | `fly` to run the hub as a Fly app, `vm` for a VM you already have | Your choice |
 | `SELFHOST_HUB_HOST` | The VM's hostname or address. Needed only when `SELFHOST_HUB=vm` | Your VM provider |
 | `FLY_ORG` | Your Fly org. Needed when the hub or the pool is on Fly | The Fly dashboard |
+| `SELFHOST_HUB_REGION` | The Fly region of the hub app and its volume, a 3-letter code such as `iad`. Ships blank | The Fly regions list |
+| `SELFHOST_HUB_VM_SIZE` | The hub machine size name, such as `shared-cpu-4x`. Ships blank because the size sets the bill | The Fly pricing page |
+| `SELFHOST_HUB_VM_MEMORY_MB` | The hub machine memory in MB, a whole number such as `8192`. Ships blank because the memory sets the bill | The Fly pricing page |
+| `SELFHOST_HUB_VOLUME_GB` | The hub volume size in GB, a whole number such as `50`. Ships blank because the size sets the bill | The Fly pricing page |
+| `SELFHOST_HUB_SSH_PUBKEY` | The whole line of your `.pub` file. A public key is not a secret | Your `.pub` file, for example under `~/.ssh/` |
 | `SELFHOST_POOL` | `fly` for one build app per project, `local` to build on the hub | Your choice |
 | `SELFHOST_PROJECTS` | The repos to watch, space-separated `name=owner/repo`, where `name` is lowercase letters, digits and hyphens | The repos you want built |
 | `SELFHOST_MODEL_AUTH` | `oauth` for a Claude Code subscription token, `api-key` for an Anthropic API key | Your choice |

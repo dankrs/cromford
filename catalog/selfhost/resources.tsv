@@ -5,7 +5,7 @@
 # Columns, TAB-separated, '#' lines and blank lines ignored:
 #   id        unique row id; named on SECRET needed-by= lines
 #   provider  cloudflare | fly | vm | github | model | chat
-#   kind      what the provider calls it (d1, worker, kv, r2, pages, app, ...)
+#   kind      what the provider calls it (d1, worker, kv, r2, pages, app, image, machine, ...)
 #   name      the resource name. ${KEY} expands from the install settings
 #             (env-templates/selfhost.conf.example), ${project} from each
 #             SELFHOST_PROJECTS entry. A fixed name is literal because the
@@ -27,6 +27,9 @@ cf-r2-backup	cloudflare	r2	${BACKUP_S3_BUCKET}	BACKUP_S3_BUCKET	always	CLOUDFLAR
 cf-pages-console	cloudflare	pages	${CONSOLE_PAGES_PROJECT}	CONSOLE_PAGES_PROJECT	always	CLOUDFLARE_API_TOKEN	The console (bin/console-pages-deploy.sh).
 fly-hub-app	fly	app	${HARNESS_HUB_BOX}	HARNESS_HUB_BOX	hub=fly	FLY_API_TOKEN	The hub as a Fly app in FLY_ORG.
 fly-hub-volume	fly	volume	${HARNESS_HUB_BOX}/hub_data	HARNESS_HUB_BOX	hub=fly	FLY_API_TOKEN	The hub's persistent volume (repos, state, logs).
+fly-hub-image-base	fly	image	${HARNESS_HUB_BOX}/base	HARNESS_HUB_BOX	hub=fly	FLY_API_TOKEN	The pool builder image, built as the base of the hub image.
+fly-hub-image	fly	image	${HARNESS_HUB_BOX}/hub	HARNESS_HUB_BOX	hub=fly	FLY_API_TOKEN	The hub image (fly/hub/Dockerfile) in the app registry.
+fly-hub-machine	fly	machine	${HARNESS_HUB_BOX}/hub	HARNESS_HUB_BOX	hub=fly	FLY_API_TOKEN,TS_AUTHKEY_HUB	The hub machine, with the volume at /data.
 vm-hub-host	vm	host	${SELFHOST_HUB_HOST}	SELFHOST_HUB_HOST	hub=vm	-	A VM the operator already has, bootstrapped as the hub.
 fly-pool-app	fly	app	builder-${project}	SELFHOST_PROJECTS	pool=fly,per-project	FLY_API_TOKEN	One build-pool app per project (bin/fly-provision.sh naming).
 fly-pool-volume	fly	volume	builder-${project}/builder_data	SELFHOST_PROJECTS	pool=fly,per-project	FLY_API_TOKEN	The build-pool app's volume.

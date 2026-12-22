@@ -174,7 +174,7 @@ has "RESOURCE chat slack-bot slack skip(chat=slack) from=fixed" && ok || bad "C8
 grep -qE '^SECRET (TELEGRAM|SLACK)_' <<< "$OUT" && bad "C8 chat=none: asks for a chat secret" || ok
 [ "$(cnt '^SECRET CLOUDFLARE_API_TOKEN ')" = 1 ] && ok || bad "C8 SECRET lines are not deduped"
 has "SECRET HARNESS_SECRET needed-by=cf-worker-jobs,cf-worker-watchdog" && ok || bad "C8 HARNESS_SECRET needed-by is not the joined id list"
-has "SECRET FLY_API_TOKEN needed-by=fly-hub-app,fly-hub-volume,fly-pool-app,fly-pool-volume" && ok || bad "C8 per-project ids not deduped in needed-by"
+has "SECRET FLY_API_TOKEN needed-by=fly-hub-app,fly-hub-volume,fly-hub-image-base,fly-hub-image,fly-hub-machine,fly-pool-app,fly-pool-volume" && ok || bad "C8 per-project ids not deduped in needed-by"
 conf "$T/c8b.conf" SELFHOST_GH_AUTH=pat SELFHOST_MODEL_AUTH=api-key SELFHOST_CHAT=telegram
 run --config "$T/c8b.conf"
 has "RESOURCE github pat acme-org create from=HARNESS_GH_OWNER" && ok || bad "C8 pat: no pat row"

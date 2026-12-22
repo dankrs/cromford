@@ -93,7 +93,8 @@ fi
 KNOWN=(SELFHOST_CF_ACCOUNT_ID HARNESS_WORKERS_SUBDOMAIN CONSOLE_PAGES_PROJECT BACKUP_S3_BUCKET
   HARNESS_REPO HARNESS_GH_OWNER HARNESS_OPERATOR_LOGIN HARNESS_GIT_NAME HARNESS_GIT_EMAIL SELFHOST_GH_AUTH
   HARNESS_BOX_PREFIX HARNESS_HUB_BOX SELFHOST_HUB SELFHOST_HUB_HOST FLY_ORG SELFHOST_POOL SELFHOST_PROJECTS
-  SELFHOST_MODEL_AUTH SELFHOST_RUNNER_LOCK SELFHOST_CHAT SELFHOST_CAP_USD_PER_CALL SELFHOST_CAP_USD_DAY SELFHOST_CAPS_OFF)
+  SELFHOST_MODEL_AUTH SELFHOST_RUNNER_LOCK SELFHOST_CHAT SELFHOST_CAP_USD_PER_CALL SELFHOST_CAP_USD_DAY SELFHOST_CAPS_OFF
+  SELFHOST_HUB_REGION SELFHOST_HUB_VM_SIZE SELFHOST_HUB_VM_MEMORY_MB SELFHOST_HUB_VOLUME_GB SELFHOST_HUB_SSH_PUBKEY)
 is_known() { local k; for k in ${KNOWN[@]+"${KNOWN[@]}"}; do [ "$k" = "$1" ] && return 0; done; return 1; }
 WHEN_TERMS=" always hub=fly hub=vm pool=fly pool=local gh=app gh=pat model=oauth model=api-key chat=telegram chat=slack per-project "
 
@@ -191,6 +192,17 @@ case "$lock" in ''|claude) ;; *) PROBLEMS+=("SELFHOST_RUNNER_LOCK=$lock: blank o
 if { [ "$(get SELFHOST_HUB)" = fly ] || [ "$(get SELFHOST_POOL)" = fly ]; } && [ -z "$(get FLY_ORG)" ]; then
   PROBLEMS+=("FLY_ORG is blank and the hub or the pool is on Fly")
 fi
+v="$(get SELFHOST_HUB_REGION)"
+[ -z "$v" ] || [[ "$v" =~ ^[a-z]{3}$ ]] || PROBLEMS+=("SELFHOST_HUB_REGION=$v is not a Fly region code (3 lower-case letters)")
+v="$(get SELFHOST_HUB_VM_SIZE)"
+[ -z "$v" ] || [[ "$v" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || PROBLEMS+=("SELFHOST_HUB_VM_SIZE=$v is not a machine size name (lower-case letters, digits and -)")
+for k in SELFHOST_HUB_VM_MEMORY_MB SELFHOST_HUB_VOLUME_GB; do
+  v="$(get "$k")"
+  [ -z "$v" ] || [[ "$v" =~ ^[1-9][0-9]*$ ]] || PROBLEMS+=("$k=$v is not a positive whole number")
+done
+v="$(get SELFHOST_HUB_SSH_PUBKEY)"
+pubkey_re='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|s[k]-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+=*( .*)?$'
+[ -z "$v" ] || [[ "$v" =~ $pubkey_re ]] || PROBLEMS+=("SELFHOST_HUB_SSH_PUBKEY is not an OpenSSH public key line")
 PROJECTS=()
 read -r -a ents <<< "$(get SELFHOST_PROJECTS)"
 [ "${#ents[@]}" -ge 1 ] || PROBLEMS+=("SELFHOST_PROJECTS is blank (want name=owner/repo ...)")
