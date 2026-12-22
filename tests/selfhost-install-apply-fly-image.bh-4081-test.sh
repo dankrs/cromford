@@ -427,6 +427,7 @@ OUT=$(SELFHOST_CATALOG="$D/resources.tsv" FLY_API_TOKEN="$FTOKEN" bash "$SH" --c
 G="$REPO/docs/SELF-HOST.md"
 grep -qF 'hub-image.pins' "$G" && grep -qF 'env-templates/selfhost-hub-image.pins.example' "$G" && ok || bad "D1 the guide does not name the pins file and its template"
 grep -qF 'pending(C2c)' "$G" && ! grep -qF 'pending(C2b)' "$G" && ok || bad "D1 the guide does not hold pending(C2c), or still holds pending(C2b)"
+grep -qF 'that is only `harness-jobs`' "$G" && bad "D1 the guide says a rerun after an older installer builds only harness-jobs" || ok
 HELP=$(bash "$SH" --help)
 grep -qF 'hub-image.pins' <<< "$HELP" && [[ "$(tail -1 <<< "$HELP")" == 'Exit: '* ]] && ok || bad "D1 --help does not name hub-image.pins or does not end at the Exit line"
 grep -qF 'pending(C2b)' <<< "$HELP" && bad "D1 --help still says pending(C2b)" || ok

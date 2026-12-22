@@ -454,7 +454,11 @@ again. Every statement of the schema can run again. A worker that the ledger
 lists is not deployed again, so a later change to its source needs a deploy
 by hand. If you ran apply with an older version of the installer, run the same
 command again: the rows in your ledger print `recorded`, and apply builds the
-rest. When the older run finished all its rows, that is only `harness-jobs`.
+rest. When the older run finished all its rows, the rest is `harness-jobs` if
+the older version did not deploy it. With `SELFHOST_HUB=fly`, the rest also
+holds each hub row that the older version did not build: the Fly app, the Fly
+volume and the 2 hub images. An image row needs what "The 2 hub images" above
+says.
 
 Apply sets no worker secret. Until `HARNESS_SECRET` is set, every route of
 `harness-jobs` behind its shared bearer answers 401. The worker dispatches
