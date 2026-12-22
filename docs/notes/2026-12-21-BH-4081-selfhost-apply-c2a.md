@@ -134,6 +134,8 @@ run over a full ledger needs no token.
   (`fly volumes list -a <app>`) first, to run apply again only when the list
   shows `hub_data`, and to look at the app in the Fly dashboard when it does
   not.
+- Whether Fly finishes a volume create after `flyctl` stops at the 120 s
+  limit (rc 124). The failure text tells the operator to look at that list.
 - Whether Fly accepts every `--vm-memory` value at a volume create. The
   installer checks only that `SELFHOST_HUB_VM_MEMORY_MB` is a positive whole
   number.

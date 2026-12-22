@@ -31,6 +31,8 @@
 #   garbage    line 1 is an args prefix: the call prints `not json` and exits 0
 #   emptynth   line 1 is an args prefix, line 2 a number N: the Nth matching
 #              call prints `[]` and exits 0. The count is kept in emptynth.n.
+#   silent     line 1 is an args prefix, line 2 an exit code: the call prints
+#              nothing and exits with that code
 selfhost_fly_stub() {
   mkdir -p "$1" || return 1
   cat > "$1/flyctl" <<'STUB'
@@ -77,6 +79,10 @@ if [ -f "$C/emptynth" ]; then
       k=$((k+1)); echo "$k" > "$C/emptynth.n"
       [ "$k" = "$nth" ] && { echo "[]"; exit 0; } ;;
   esac
+fi
+if [ -f "$C/silent" ]; then
+  { IFS= read -r f; IFS= read -r nth; } < "$C/silent"
+  case "$args" in "$f"*) exit "$nth" ;; esac
 fi
 case "$args" in
   "apps list --json --org "*)

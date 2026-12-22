@@ -6,7 +6,7 @@
 # That prints the plan (every resource, every env line, every cap, every secret
 # name) and creates nothing. Add --apply --state <dir> to create the Cloudflare
 # storage and the 3 workers. With SELFHOST_HUB=fly it also creates the hub's Fly
-# app and volume. The other rows are still built by hand.
+# app and volume. Section 5 of docs/SELF-HOST.md says what to do with the rest.
 #
 # SECRETS NEVER GO IN THIS FILE. No tokens, keys or passwords: the installer
 # refuses any key that looks like one. --apply reads the Cloudflare API token

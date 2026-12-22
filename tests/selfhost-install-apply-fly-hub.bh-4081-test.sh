@@ -49,8 +49,10 @@
 #       flyctl printed no error text
 #   F2  a rate limit: rc 5, the detail says so
 #   F3  a create that fails: rc 5, the token is masked; the same command then works
+#       (F3b: a create with no error text is not called an unreadable list)
 #   F4  a volume create that fails: rc 5, the app is recorded; the same command
-#       then creates the volume
+#       then creates the volume (F4b: a create that ends at the time limit,
+#       rc 124, says to look at the volume list and not to run the command again)
 #   F5  the id lookup after the volume create fails: rc 5, nothing recorded for
 #       the volume; the failure says to check `fly volumes list` before a rerun
 #       and not to run the same command again; the same command then finds it
@@ -340,6 +342,8 @@ grep -qF "$FTOKEN" <<< "$OUT$ERR" && bad "F3 the token value is in the output" |
 [ "$(ledger_n)" = 7 ] && ok || bad "F3 ledger has $(ledger_n) lines, want 7"
 rm "$FLY_CLOUD/fail"; apply
 [ "$RC" = 0 ] && has "RESOURCE fly app acme-hub created from=HARNESS_HUB_BOX" && [ "$(ledger_n)" = 9 ] && ok || bad "F3 resume: rc=$RC, ledger has $(ledger_n) lines ($ERR)"
+fresh f3b; printf 'apps create\n1\n' > "$FLY_CLOUD/silent"; apply
+grep -qxF '  flyctl printed no error text; the call may have run into its time limit' <<< "$ERR" && ok || bad "F3b a create with no error text gets the wrong cause: $ERR"
 
 # ── F4 to F6: a volume call fails ────────────────────────────────────────────
 fresh f4; echo 'volumes create' > "$FLY_CLOUD/fail"; apply
@@ -348,6 +352,9 @@ grep -q $'^fly\tapp\tacme-hub\tacme-hub\t' "$ST/ledger.tsv" && [ "$(ledger_n)" =
 grep -q '^SUMMARY .* created=1 .* failed=1 ' <<< "$OUT" && ok || bad "F4 summary: $(grep '^SUMMARY' <<< "$OUT")"
 rm "$FLY_CLOUD/fail"; apply
 [ "$RC" = 0 ] && has "RESOURCE fly app acme-hub recorded from=HARNESS_HUB_BOX" && has "RESOURCE fly volume acme-hub/hub_data created from=HARNESS_HUB_BOX" && [ "$(ledger_n)" = 9 ] && ok || bad "F4 resume: rc=$RC, ledger has $(ledger_n) lines ($ERR)"
+fresh f4b; printf 'volumes create\n124\n' > "$FLY_CLOUD/silent"; apply
+[ "$RC" = 5 ] && grep -qF 'hub_data: create failed (rc 124)' <<< "$ERR" && grep -qF 'Look at `fly volumes list -a acme-hub` before you run apply again' <<< "$ERR" && ok || bad "F4b rc=$RC, a create at the time limit does not say what to check ($ERR)"
+grep -qF 'run the same command again' <<< "$ERR" && bad "F4b the failure says to run the same command again: $ERR" || ok
 fresh f5; printf 'volumes list\n2\n' > "$FLY_CLOUD/failnth"; apply
 [ "$RC" = 5 ] && grep -qF 'fly volume acme-hub/hub_data: id lookup failed' <<< "$ERR" && ok || bad "F5 rc=$RC, want 5 at the id lookup ($ERR)"
 grep -q $'^fly\tvolume\t' "$ST/ledger.tsv" && bad "F5 a volume with no id lookup was recorded" || ok

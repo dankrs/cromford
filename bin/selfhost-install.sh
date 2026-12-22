@@ -6,8 +6,8 @@
 # the plan. It makes no network call and writes nothing. --apply creates the
 # Cloudflare storage rows (2 D1 databases, the watchdog KV namespace, the R2
 # bucket) and deploys 3 workers. With SELFHOST_HUB=fly it also creates the
-# hub's Fly app and volume. Every other row prints `pending(<slice>)` and
-# is still built by hand. The SETTING rows are written by bin/load-project.sh
+# hub's Fly app and volume. Every other row prints `pending(<slice>)`: a
+# later version builds it. The SETTING rows are written by bin/load-project.sh
 # --claude-auth/--runner-lock and by the console screen Settings > hub >
 # PROJECT ACCOUNTS.
 #
@@ -636,8 +636,13 @@ apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, F
     # rc 1 at the id lookup: the list was read and does not show the volume.
     if [ -z "$CF_OUT" ] && [ "$FAIL_STEP $rc" != "id lookup 1" ]; then
       CF_OUT="flyctl printed no error text; the call ran into its time limit, or its answer was not a JSON list"
+      [ "$FAIL_STEP" != create ] || CF_OUT="flyctl printed no error text; the call may have run into its time limit"
     fi
     if [ "$rc" = 75 ]; then [ -z "$CF_OUT" ] || CF_OUT+=$'\n'; CF_OUT+="Fly answered: rate limited"; fi
+    if [ "$kind $FAIL_STEP $rc" = "volume create 124" ]; then
+      CF_OUT+=$'\n'"The create ran into its time limit. It is not known whether Fly created the volume $vol."$'\n'
+      CF_OUT+="Look at \`fly volumes list -a $app\` before you run apply again. A rerun that does not see a volume that Fly created makes a second billed volume."
+    fi
     if [ "$FAIL_STEP" = "id lookup" ]; then
       [ -z "$CF_OUT" ] || CF_OUT+=$'\n'
       CF_OUT+="Fly created the volume $vol, and apply did not read its id."$'\n'
@@ -771,7 +776,7 @@ for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
       # replaced, in case a tool printed it.
       end="fix the cause and run the same command again"
       # A Fly volume rerun that does not find the volume creates a second one.
-      [ "${R_PROV[$i]} $FAIL_STEP" != "fly id lookup" ] || end="read the lines below before you run any command again"
+      case "${R_PROV[$i]} ${R_KIND[$i]} $FAIL_STEP $FAIL_RC" in "fly volume id lookup "*|"fly volume create 124") end="read the lines below before you run any command again" ;; esac
       echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; $end" >&2
       tok="${CLOUDFLARE_API_TOKEN:-}"
       [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
