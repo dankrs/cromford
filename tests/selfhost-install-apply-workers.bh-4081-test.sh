@@ -312,7 +312,7 @@ G="$REPO/docs/SELF-HOST.md"
 grep -qF 'Workers Scripts Edit' "$G" && ok || bad "DOC the guide does not name the Workers Scripts Edit permission"
 grep -qF 'workers.dev subdomain' "$G" && ok || bad "DOC the guide does not name the workers.dev subdomain"
 grep -qF '`deployed`' "$G" && ok || bad "DOC the guide does not name the deployed action"
-grep -qF 'not yet proven by a real run' "$G" && ok || bad "DOC the guide states the 4th permission as a proven fact"
+grep -qF 'deployed `harness-jobs` with the same 4' "$G" && ok || bad "DOC the guide does not name the real run that deployed harness-jobs with the 4 permissions"
 grep -qF 'authentication error' "$G" && ok || bad "DOC the guide has no line for a deploy that fails on the token's permissions"
 grep -qF 'harness-locks' "$G" && grep -qF 'harness-watchdog' "$G" && ok || bad "DOC the guide does not name the 2 workers"
 stale=$(grep -nE -- 'creates the Cloudflare storage only|pending\(C1b\)[^2]' "$REPO/env-templates/selfhost.conf.example" \

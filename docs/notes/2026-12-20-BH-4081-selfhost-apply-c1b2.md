@@ -46,8 +46,8 @@ Doc: SELF-HOST, OPERATOR-SETUP
   ledger lines and `created=4 deployed=3`. `NCH` is the number of schema
   chunks: 34 today, from 1338 statements. It grows with the schema.
 - One compose of the 4 generators took about 12 s on the build machine (WSL2,
-  bash 5.3, node 22). The time of a whole apply on a real account is not
-  measured.
+  bash 5.3, node 22). The time of a whole apply on a clean account is not
+  measured. The real run of the jobs row alone took about 82 s (see below).
 - The docs say that apply deploys the 3 workers. `docs/SELF-HOST.md` gives
   the hand command for the worker secrets and the limits below.
 
@@ -95,12 +95,30 @@ Choices of the builder, not of the operator:
   to `bin/schema-build.sh` belongs in its own ticket.
 - The 4 preflight needs of the jobs row apply only when that row has work.
 
+## The real run of the jobs row
+
+On 2026-12-22 (UTC) an operator ran apply on a real account whose ledger held
+the 4 storage lines and the 2 worker lines of slices C1a and C1b.
+
+- Output: 6 rows `recorded`, `harness-jobs` `deployed`, and
+  `created=0 deployed=1 failed=0 live_calls=36 writes=1`. That is 1 `npm ci`,
+  34 schema chunks and 1 deploy. The ledger got its 7th line.
+- The token had the 4 permissions that the guide names. Wrangler bundled the
+  worker from the temp tree.
+- After the run, Cloudflare's API listed the worker `harness-jobs` and
+  reported 278 tables in the `harness-jobs` database. Nobody compared the
+  tables with the schema one by one.
+- A GET to the root of the worker's workers.dev URL answered 401. No secret
+  was set.
+- Time: the run's ledger stamp (taken at the start, by the operator's clock)
+  and Cloudflare's creation time of the worker are 82 s apart. The 2 clocks
+  were not compared, so this is an estimate.
+
 ## Not proven
 
-- The jobs row on a real account. This includes whether wrangler bundles the
-  worker from the temp tree. On 2026-12-21 a real run of the slice C1b code deployed
-  `harness-locks` and `harness-watchdog` with the 4 token permissions that the
-  guide names.
+- A whole apply on a clean account in 1 run. The real runs were 3: the
+  storage (slice C1a), then on 2026-12-21 `harness-locks` and
+  `harness-watchdog` (slice C1b), then the run above.
 - The 4 generators under bash 3.2. The installer's own text stays bash 3.2
   safe.
 - macOS. A stock macOS gets the GNU `find` refusal.

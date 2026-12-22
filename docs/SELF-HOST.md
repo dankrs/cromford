@@ -199,8 +199,8 @@ with no GNU `find`, such as a stock macOS, gets a refusal before the first
 call.
 
 A real run created the storage with the first 3 permissions. A real run on
-2026-12-21 deployed `harness-locks` and `harness-watchdog` with all 4. The
-`harness-jobs` row is not yet proven by a real run. If a deploy fails on the token, see section 11.
+2026-12-21 deployed `harness-locks` and `harness-watchdog` with all 4. A real
+run on 2026-12-22 deployed `harness-jobs` with the same 4. If a deploy fails on the token, see section 11.
 
 Your account needs a registered workers.dev subdomain before the first apply.
 Register it in the Cloudflare dashboard, under Workers and Pages. With no
@@ -246,8 +246,10 @@ wrangler's API requests, and one of them can be a credential.
 
 A full apply on a clean account makes about 50 calls through `npx` today,
 plus 1 `npm ci`. Building the 4 generated files took about 12 s on a test
-machine. Expect the whole apply to take minutes. Its time on a real account
-is not measured yet.
+machine. Expect the whole apply to take minutes. A real run that built only
+the `harness-jobs` row made 36 calls: 1 `npm ci`, 34 for the schema and 1
+deploy. It took about 1.5 minutes. That time comes from 2 clocks, so it is an
+estimate. The time of a whole apply on a clean account is not measured yet.
 
 Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The storage rows
 print first. The action says what happened to the row:
@@ -317,7 +319,8 @@ Limits that you meet after apply:
   A deploy by the hub sets `HARNESS_SHA`, and sets `HARNESS_SELF_APPS` only
   when the fleet's GitHub App list is not empty. So the hub sets them only
   after the redeploy limit above is solved.
-- The `harness-jobs` row was not yet run against a real account.
+- No real run built a clean account in 1 run. The real runs were 3: the
+  storage, then `harness-locks` and `harness-watchdog`, then `harness-jobs`.
 
 Apply does not write the `ENV`, `CAP` or `SETTING` lines of your plan yet.
 
