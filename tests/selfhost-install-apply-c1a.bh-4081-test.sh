@@ -9,9 +9,10 @@
 # each file holds the id) and logs one line per call to $STUB_LOG. The list
 # shapes it prints are the ones wrangler 4.176.0 prints. No case reaches a
 # network: wrangler, fly, flyctl, gh, curl, wget and npm are stubs that must
-# never be called. The suite's catalog has no cf-worker-jobs row
-# (SELFHOST_CATALOG); tests/selfhost-install-apply-jobs.bh-4081-test.sh owns
-# the jobs worker.
+# never be called. The suite's catalog has no cf-worker-jobs row and no
+# fly-hub-app and fly-hub-volume rows (SELFHOST_CATALOG);
+# tests/selfhost-install-apply-jobs.bh-4081-test.sh owns the jobs worker and
+# tests/selfhost-install-apply-fly-hub.bh-4081-test.sh owns the 2 Fly hub rows.
 #
 #   A1  clean account: 4 rows created, 2 workers deployed, 6 ledger lines, 14 calls
 #   A2  rerun: 0 calls, no token needed, ledger byte-identical
@@ -56,7 +57,7 @@ selfhost_wrangler_stub "$T/stubs"
 export PATH="$T/stubs:$PATH"
 # The catalog without the jobs worker row (see the header). Exported once:
 # the suite also calls the installer outside apply().
-grep -v '^cf-worker-jobs'$'\t' "$REPO/catalog/selfhost/resources.tsv" > "$T/catalog.tsv"
+grep -vE $'^(cf-worker-jobs|fly-hub-app|fly-hub-volume)\t' "$REPO/catalog/selfhost/resources.tsv" > "$T/catalog.tsv"
 export SELFHOST_CATALOG="$T/catalog.tsv"
 
 # conf <file> [KEY=VAL ...] — the template with blanks filled by made-up values,
@@ -178,7 +179,7 @@ grep -qF "$TOKEN" "$T/a1.calls" "$T/a1.out" "$T/a1.err" "$T/a1/state/ledger.tsv"
 
 # ── A7: later slices ─────────────────────────────────────────────────────────
 grep -qx "RESOURCE cloudflare pages acme-console pending(C1c) from=CONSOLE_PAGES_PROJECT" "$T/a1.out" && ok || bad "A7 the console is not pending(C1c)"
-grep -qE '^RESOURCE fly app .* pending\(C2\) ' "$T/a1.out" && ok || bad "A7 no fly row is pending(C2)"
+grep -qE '^RESOURCE fly app .* pending\(pool\) ' "$T/a1.out" && ok || bad "A7 no fly row is pending(pool)"
 grep -qE '^RESOURCE github .* pending\(C3\) ' "$T/a1.out" && ok || bad "A7 no github row is pending(C3)"
 grep -qE '^RESOURCE .* skip\(' "$T/a1.out" && ok || bad "A7 no row is skipped"
 grep -qvE '^(d1|kv|r2|deploy)[ |]' "$T/a1.calls" && bad "A7 a call was made for a later slice" || ok

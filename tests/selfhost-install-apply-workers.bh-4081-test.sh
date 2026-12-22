@@ -53,7 +53,7 @@ TREE="$T/tree"
 scratch_install_closure bin/selfhost-install.sh "$TREE" >/dev/null || exit 1
 mkdir -p "$TREE/catalog" "$TREE/env-templates" "$TREE/worker"
 cp -R "$REPO/catalog/selfhost" "$TREE/catalog/selfhost"
-grep -v '^cf-worker-jobs'$'\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
+grep -vE $'^(cf-worker-jobs|fly-hub-app|fly-hub-volume)\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
 cp "$REPO/env-templates/selfhost.conf.example" "$TREE/env-templates/"
 cp -R "$REPO/locks-worker" "$TREE/locks-worker"
 cp -R "$REPO/worker/watchdog" "$TREE/worker/watchdog"

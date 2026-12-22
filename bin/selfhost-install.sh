@@ -201,6 +201,7 @@ for k in SELFHOST_HUB_VM_MEMORY_MB SELFHOST_HUB_VOLUME_GB; do
   [ -z "$v" ] || [[ "$v" =~ ^[1-9][0-9]*$ ]] || PROBLEMS+=("$k=$v is not a positive whole number")
 done
 v="$(get SELFHOST_HUB_SSH_PUBKEY)"
+# s[k]-: tests/no-client-identifiers-test.sh reads a literal sk- and letters as an API key.
 pubkey_re='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|s[k]-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+=*( .*)?$'
 [ -z "$v" ] || [[ "$v" =~ $pubkey_re ]] || PROBLEMS+=("SELFHOST_HUB_SSH_PUBKEY is not an OpenSSH public key line")
 PROJECTS=()
@@ -283,7 +284,15 @@ slice_of() {  # slice_of <provider> <kind> <name> — `apply`, or the slice that
     "cloudflare worker")
       case "$3" in harness-locks|harness-watchdog|harness-jobs) echo apply ;; *) echo later ;; esac ;;
     "cloudflare pages")         echo C1c ;;
-    fly\ *|vm\ *)               echo C2 ;;
+    # The hub rows are named after HARNESS_HUB_BOX; the pool rows after a project.
+    "fly app")
+      if [ "$3" = "$(get HARNESS_HUB_BOX)" ]; then echo apply; else echo pool; fi ;;
+    "fly volume")
+      case "$3" in "$(get HARNESS_HUB_BOX)"/*) echo C2a ;; *) echo pool ;; esac ;;
+    "fly image")                echo C2b ;;
+    "fly machine")              echo C2c ;;
+    fly\ *)                     echo pool ;;
+    vm\ *)                      echo vm ;;
     github\ *|model\ *|chat\ *) echo C3 ;;
     *)                          echo later ;;
   esac
@@ -293,7 +302,7 @@ is_storage() {  # is_storage <provider> <kind> — the rows apply makes first
   return 1
 }
 N_CALLS=0; N_WRITES=0; CF_OUT=""; CF_ID=""; CF_RC=0; ACT=""; FAIL_STEP=""; FAIL_RC=0; NOW=""
-WORK=""; W_DIR=""; W_D1=""; W_KV=""; W_TREE=""
+WORK=""; W_DIR=""; W_D1=""; W_KV=""; W_TREE=""; FLY_BIN=""; FLY_OUT=""
 # cf_call_in <dir> <timeout_s> <wrangler args...> — CF_OUT is the output; the
 # exit code is wrangler's. The account id is always the one of the settings,
 # also when the operator's shell exports another. stdin is /dev/null, so
@@ -495,10 +504,7 @@ apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
     [ -n "$kvid" ] || { CF_OUT="needs cloudflare kv $W_KV, which is not in the ledger"; return; }
   fi
   FAIL_STEP=copy
-  if [ -z "$WORK" ]; then
-    WORK=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-install.XXXXXX") || { WORK=""; return; }
-    trap 'rm -rf "$WORK"' EXIT
-  fi
+  work_dir || return
   dir="$WORK/$name"
   if [ -n "$W_TREE" ]; then
     # The tree keeps the repo layout, so the worker's relative imports of
@@ -544,10 +550,56 @@ apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
   ACT=deployed
 }
 
+# ── apply (BH-4081 slice C2a): the hub's Fly app ─────────────────────────────
+# Each Fly call goes through bin/lib/hub-move-fly.sh, which runs fly_seam in
+# place of flyctl. The token reaches flyctl in its environment only.
+work_dir() {  # work_dir — make $WORK and its exit trap, once
+  [ -z "$WORK" ] || return 0
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-install.XXXXXX") || { WORK=""; return 1; }
+  trap 'rm -rf "$WORK"' EXIT
+}
+# fly_run <timeout_s> <flyctl args...> — flyctl under timeout, with the
+# operator's FLY_API_TOKEN also as FLY_ACCESS_TOKEN, so a FLY_ACCESS_TOKEN of
+# another account in the shell is never used.
+fly_run() {
+  local t="$1"; shift
+  FLY_API_TOKEN="$FLY_API_TOKEN" FLY_ACCESS_TOKEN="$FLY_API_TOKEN" timeout "$t" "$FLY_BIN" "$@"
+}
+fly_seam() { fly_run 120 "$@"; }
+# fly_do <command...> — FLY_OUT is its stdout, CF_OUT its stderr; stdin is
+# /dev/null. The exit code is the command's.
+fly_do() {
+  local rc
+  work_dir || return 2
+  FLY_OUT=$("$@" </dev/null 2>"$WORK/fly.err"); rc=$?
+  CF_OUT=$(cat "$WORK/fly.err")
+  N_CALLS=$((N_CALLS+1))
+  return "$rc"
+}
+apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC, CF_OUT (the detail)
+  local name="$2" rc act=exists
+  ACT=failed; CF_OUT=""
+  FAIL_STEP=lookup
+  fly_do hmf_app_exists "$name"; rc=$?
+  if [ "$rc" = 1 ]; then
+    act=created; FAIL_STEP=create
+    fly_do hmf_app_create "$name" "$(get FLY_ORG)"; rc=$?
+  fi
+  if [ "$rc" != 0 ]; then
+    FAIL_RC=$rc
+    if [ "$rc" = 75 ]; then [ -z "$CF_OUT" ] || CF_OUT+=$'\n'; CF_OUT+="Fly answered: rate limited"; fi
+    return
+  fi
+  # The app is at Fly now. When this append fails, the next run finds it by
+  # lookup and records it as `exists`.
+  ledger_add fly app "$name" "$name" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return; }
+  ACT="$act"
+}
+
 # The preflight ends before the first RESOURCE line prints. It runs only when a
 # row needs a provider call, so a rerun over a full ledger needs no token.
 if [ "$MODE" = apply ]; then
-  need=0; need_tree=0
+  need_cf=0; need_fly=0; need_tree=0
   for i in "${!R_ID[@]}"; do
     [ -z "$(false_term "${R_WHEN[$i]}")" ] || continue
     if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
@@ -555,15 +607,25 @@ if [ "$MODE" = apply ]; then
       name="$(expand "${R_NAME[$i]}" "$p")"
       [ "$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}" "$name")" = apply ] || continue
       in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" && continue
-      need=1
+      case "${R_PROV[$i]}" in cloudflare) need_cf=1 ;; fly) need_fly=1 ;; esac
       if [ "${R_KIND[$i]}" = worker ] && worker_facts "$name" && [ -n "$W_TREE" ]; then need_tree=1; fi
     done
   done
-  if [ "$need" = 1 ]; then
+  if [ "$need_cf" = 1 ] || [ "$need_fly" = 1 ]; then
     PRE=()
-    [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || PRE+=("CLOUDFLARE_API_TOKEN is not set in the environment")
-    command -v npx >/dev/null 2>&1 || PRE+=("npx is not on PATH (wrangler runs through it)")
-    command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
+    if [ "$need_cf" = 1 ]; then
+      [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || PRE+=("CLOUDFLARE_API_TOKEN is not set in the environment")
+      command -v npx >/dev/null 2>&1 || PRE+=("npx is not on PATH (wrangler runs through it)")
+      command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
+    fi
+    if [ "$need_fly" = 1 ]; then
+      [ -n "${FLY_API_TOKEN:-}" ] || PRE+=("FLY_API_TOKEN is not set in the environment")
+      for b in flyctl fly; do command -v "$b" >/dev/null 2>&1 && { FLY_BIN="$b"; break; }; done
+      [ -n "$FLY_BIN" ] || PRE+=("flyctl is not on PATH (the Fly rows run through it)")
+      command -v jq >/dev/null 2>&1 || PRE+=("jq is not on PATH (the Fly lookups read JSON with it)")
+      # The Cloudflare check above already names a missing timeout.
+      [ "$need_cf" = 1 ] || command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
+    fi
     [ ! -e "$STATE" ] || [ -d "$STATE" ] || PRE+=("$STATE exists and is not a directory")
     if [ "$need_tree" = 1 ]; then
       command -v npm >/dev/null 2>&1 || PRE+=("npm is not on PATH (the harness-jobs worker needs npm ci)")
@@ -579,10 +641,17 @@ if [ "$MODE" = apply ]; then
       printf '  %s\n' ${PRE[@]+"${PRE[@]}"} >&2
       exit 4
     fi
-    # shellcheck source=bin/lib/wrangler-run.sh
-    . "$ROOT/bin/lib/wrangler-run.sh" || { echo "selfhost-install: cannot load bin/lib/wrangler-run.sh; nothing was created" >&2; exit 4; }
-    # shellcheck source=bin/lib/d1-schema.sh
-    . "$ROOT/bin/lib/d1-schema.sh" || { echo "selfhost-install: cannot load bin/lib/d1-schema.sh; nothing was created" >&2; exit 4; }
+    if [ "$need_cf" = 1 ]; then
+      # shellcheck source=bin/lib/wrangler-run.sh
+      . "$ROOT/bin/lib/wrangler-run.sh" || { echo "selfhost-install: cannot load bin/lib/wrangler-run.sh; nothing was created" >&2; exit 4; }
+      # shellcheck source=bin/lib/d1-schema.sh
+      . "$ROOT/bin/lib/d1-schema.sh" || { echo "selfhost-install: cannot load bin/lib/d1-schema.sh; nothing was created" >&2; exit 4; }
+    fi
+    if [ "$need_fly" = 1 ]; then
+      # shellcheck source=bin/lib/hub-move-fly.sh
+      . "$ROOT/bin/lib/hub-move-fly.sh" || { echo "selfhost-install: cannot load bin/lib/hub-move-fly.sh; nothing was created" >&2; exit 4; }
+      HMF_FLYCTL=fly_seam
+    fi
     mkdir -p "$STATE" || { echo "selfhost-install: cannot make $STATE; nothing was created" >&2; exit 4; }
     NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   fi
@@ -612,7 +681,9 @@ for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
       sl="$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}" "$name")"
       if [ "$sl" != apply ]; then act="pending($sl)"; N_PEND=$((N_PEND+1))
       else
-        if [ "${R_KIND[$i]}" = worker ]; then apply_worker "$name"; else apply_row "$i" "$name"; fi
+        if [ "${R_KIND[$i]}" = worker ]; then apply_worker "$name"
+        elif [ "${R_PROV[$i]}" = fly ]; then apply_fly "$i" "$name"
+        else apply_row "$i" "$name"; fi
         act="$ACT"
         case "$act" in
           created)  N_CREATED=$((N_CREATED+1)) ;;
@@ -625,11 +696,13 @@ for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
     N_RES=$((N_RES+1))
     echo "RESOURCE ${R_PROV[$i]} ${R_KIND[$i]} $name $act from=${R_FROM[$i]}"
     if [ "$act" = failed ]; then
-      # The run stops at the first failed row. The wrangler output, or the
-      # cause that a worker row found, goes to stderr with the token value
+      # The run stops at the first failed row. The tool output, or the
+      # cause that a worker row found, goes to stderr with each token value
       # replaced, in case a tool printed it.
       echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; fix the cause and run the same command again" >&2
       tok="${CLOUDFLARE_API_TOKEN:-}"
+      [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
+      tok="${FLY_API_TOKEN:-}"
       [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
       [ -z "$CF_OUT" ] || printf '%s\n' "$CF_OUT" | tail -n 20 | sed 's/^/  /' >&2
       break 2

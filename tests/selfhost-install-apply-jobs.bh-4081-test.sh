@@ -69,6 +69,7 @@ for s in bin/selfhost-install.sh bin/lanes-build.sh bin/llm-sites-build.sh bin/c
 done
 mkdir -p "$TREE/env-templates" "$TREE/worker"
 cp -R "$REPO/catalog" "$TREE/catalog"
+grep -vE $'^(fly-hub-app|fly-hub-volume)\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
 # tests/lib/scratch.sh composes catalog/context-budgets.json in the repo,
 # tests/lib/jobs-schema.sh composes worker/jobs/schema.sql there, npm makes
 # worker/jobs/node_modules, and a work tree can hold the other renders. The
