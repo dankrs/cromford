@@ -21,8 +21,10 @@ Doc: SELF-HOST, OPERATOR-SETUP
   - The Fly token reaches only `flyctl`. At the start of apply the installer
     copies `FLY_API_TOKEN` to a shell variable that is not exported, and
     unsets `FLY_API_TOKEN` and `FLY_ACCESS_TOKEN` in its own process. So
-    wrangler, the generators and `npm ci` do not inherit it. The `flyctl`
-    command gets both variables, and no other command does.
+    wrangler, the generators and `npm ci` do not inherit it. The installer sets
+    both variables on 1 command line, `timeout ... flyctl`, so `timeout` and
+    `flyctl` have them. The only tool that starts before the move is
+    `dirname`, which finds the script's folder.
   - The app lookup is scoped to the org: it runs `apps list --json --org
     <FLY_ORG>`. An app with the hub's name in another org is not adopted. The
     lookup says the name is absent, the create then fails with Fly's own
@@ -109,22 +111,35 @@ run over a full ledger needs no token.
 
 - A real run against Fly. No test or action of this slice called Fly. The suite
   drives a stub of `flyctl`.
-- Which kind of Fly token is enough for the 2 rows. Fly's docs say an org token
-  manages an org and its resources, including apps. They do not say it can
-  create an app or a volume.
+- Which kind of Fly token is enough for the 2 rows. Fly's page on tokens says
+  org-scoped tokens are "limited to managing a single org and its resources,
+  including apps", and that the auth token is used by `flyctl` "to create,
+  manage, configure, and deploy all the apps in any organization in your
+  account". The page names no volume. It does not say in so many words that an
+  org token can create an app.
 - That `flyctl apps list --org <slug>` works with the operator's kind of token
   and with the `personal` org slug.
-- That `--vm-size` and `--vm-memory` on `volumes create` place the volume as
-  Fly's help text says.
-- Whether Fly's volume list shows a new volume at once. If it does not, the row
-  fails at `id lookup`. The operator then looks at the app's volumes
-  (`fly volumes list -a <app>`) before a rerun.
+- That `--vm-size` and `--vm-memory` on `volumes create` place the volume on a
+  host with room for the machine. Fly's page on volumes,
+  <https://docs.fly.io/volumes/overview>, says the `--vm-XXX` options act as a
+  hint, and gives `--vm-size` as the example. It does not name `--vm-memory`.
+  No real run has proved the placement.
+- Whether Fly's volume list shows a new volume at once. It is not known
+  whether the list can lag behind a create. If the volume create works and the
+  list after it does not show the volume, the row fails at `id lookup`, and a
+  rerun whose lookup still does not see the volume creates a second volume
+  named `hub_data`. The guide tells the operator to list the app's volumes
+  (`fly volumes list -a <app>`) first, to run apply again only when the list
+  shows `hub_data`, and to look at the app in the Fly dashboard when it does
+  not.
 
 
 ## Known limits
 
 - An app or a volume with the same name that already exists is recorded as it
-  is. The org of the app and the size and region of the volume are not checked.
+  is. The size and the region of the volume are not checked. For the app, apply
+  trusts the `--org` filter of the list call and does not read the org from the
+  answer.
 - A Fly app name is global, so a name that another account holds fails the
   create with Fly's message.
 - Apply needs `flyctl` where it runs.

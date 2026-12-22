@@ -123,31 +123,6 @@ nothing defaults to someone else's account.
 | `SELFHOST_HUB_VM_MEMORY_MB` | The hub machine memory in MB, a whole number. Ships blank because the memory sets the bill | Your choice. See "Price a size" below |
 | `SELFHOST_HUB_VOLUME_GB` | The hub volume size in GB, a whole number. Ships blank because the size sets the bill | Your choice. See "Price a size" below |
 | `SELFHOST_HUB_SSH_PUBKEY` | The ssh public key that the hub lets in: the whole line of your `.pub` file. A public key is not a secret | Your `.pub` file, for example under `~/.ssh/` |
-
-The 4 settings `SELFHOST_HUB_REGION`, `SELFHOST_HUB_VM_SIZE`,
-`SELFHOST_HUB_VM_MEMORY_MB` and `SELFHOST_HUB_VOLUME_GB` have no default. The
-dry-run accepts them blank. `--apply` refuses to create the hub volume while
-any of the 4 is blank (section 11). The installer checks the form of each one
-that you fill in: a 3-letter region code, a size name of lower-case letters,
-digits and `-`, and a whole number above 0 for the memory and the volume
-size. It does not ask Fly whether the region or the size exists. The installer
-checks that `SELFHOST_HUB_SSH_PUBKEY` is one OpenSSH public key line. No part
-of `--apply` uses the key yet.
-
-**Price a size.** The installer prints no price. Two sources give one:
-
-- [catalog/fly-prices.json](../catalog/fly-prices.json) holds the list rates
-  that this repo uses to estimate Fly spend, as of 2026-09-14: a rate per core
-  per month (one for shared CPUs and one for performance CPUs), a rate per GB
-  of memory per month and a rate per GB of volume per month. These are list
-  rates read by hand, not a quote, and they are dated.
-- Fly's pricing page, <https://fly.io/docs/about/pricing/>, has the current
-  rates.
-
-To price a size, take the rates for the kind of CPU your size uses and
-multiply: its cores, its memory in GB, and your volume size in GB. Take the
-cores and the memory of each size from Fly's own list of machine sizes. This
-page gives no total for any size.
 | `SELFHOST_POOL` | `fly` for one build app per project, `local` to build on the hub | Your choice |
 | `SELFHOST_PROJECTS` | The repos to watch, space-separated `name=owner/repo`, where `name` is lowercase letters, digits and hyphens | The repos you want built |
 | `SELFHOST_MODEL_AUTH` | `oauth` for a Claude Code subscription token, `api-key` for an Anthropic API key | Your choice |
@@ -156,6 +131,38 @@ page gives no total for any size.
 | `SELFHOST_CAP_USD_PER_CALL` | The dollar cap on one agent call. Ships as `5` | See section 8 |
 | `SELFHOST_CAP_USD_DAY` | The dollar cap per lane per day. Ships as `20` | See section 8 |
 | `SELFHOST_CAPS_OFF` | Set to `1` to turn the caps off. Blank or `0` keeps them on | See section 8 |
+
+The 4 settings `SELFHOST_HUB_REGION`, `SELFHOST_HUB_VM_SIZE`,
+`SELFHOST_HUB_VM_MEMORY_MB` and `SELFHOST_HUB_VOLUME_GB` have no default. The
+dry-run accepts them blank. When the hub volume has no line in your ledger and
+any of the 4 is blank, `--apply` refuses with exit 4 before any call. That
+includes the Cloudflare rows (section 11). The installer checks the form of
+each one that you fill in: a 3-letter region code, a size name of lower-case
+letters, digits and `-`, and a whole number above 0 for the memory and the
+volume size. It does not ask Fly whether the region or the size exists. The
+installer checks that `SELFHOST_HUB_SSH_PUBKEY` is one OpenSSH public key
+line. No part of `--apply` uses the key yet.
+
+**Price a size.** The installer prints no price. Two sources give one:
+
+- [catalog/fly-prices.json](../catalog/fly-prices.json) holds the list rates
+  that this repo uses to estimate Fly spend, as of 2026-09-14. These are list
+  rates read by hand, not a quote, and they are dated. The file has
+  `cpu_usd_per_core_month` (one rate for `shared` and one for `performance`),
+  `memory_usd_per_gb_month` and `volume_usd_per_gb_month`.
+- Fly's pricing page, <https://fly.io/docs/about/pricing/>, has the current
+  rates.
+
+The price per month of your hub is the sum of 3 amounts:
+
+- The cores of your size, times the rate per core.
+- `SELFHOST_HUB_VM_MEMORY_MB` divided by 1024, times the rate per GB of memory.
+  The memory that you set is the memory that the create passes. The default
+  memory of the size does not count.
+- `SELFHOST_HUB_VOLUME_GB`, times the rate per GB of volume.
+
+Take the number of cores of a size, and the kind of CPU it has, from Fly's own
+documentation of machine sizes. This page gives no total for any size.
 
 **Secrets never go in this file.** No tokens, keys or passwords. The installer
 refuses any key whose name ends in `TOKEN`, `SECRET`, `API_KEY`, `PASSWORD` or
@@ -295,8 +302,10 @@ the shell that runs apply, and your Fly token in the environment variable
 `FLY_API_TOKEN`. Do not put the token in `selfhost.conf` or in any other file.
 The installer never prints it, and it masks it in any Fly output that it
 shows. Apply moves the token out of its own environment when it starts, so
-wrangler, the 4 generators and `npm ci` do not get it. Only `flyctl` gets it.
-Each row has these steps:
+wrangler, the 4 generators and `npm ci` do not get it. The installer gives it
+to 1 command line only, `timeout ... flyctl`, so `timeout` and `flyctl` have
+it. The only tool that starts before the move is `dirname`, which finds the
+script's folder. Each row has these steps:
 
 | Row | Step | What it does |
 |---|---|---|
@@ -318,13 +327,14 @@ What to know about these rows:
   provisioned size, as the comment in `catalog/fly-prices.json` says. So the
   volume costs money after this step, before any machine runs.
 - The app lookup is limited to your `FLY_ORG`. An app with the same name in
-  another org of yours is not adopted. A Fly app name is global, so the lookup
-  says the name is absent, and then the create fails with Fly's own message.
-  Section 11 has the fix.
+  another org of yours is not adopted. The lookup is limited to your org, so it
+  says the name is absent. Then the create fails with Fly's own message,
+  because a Fly app name is global. Section 11 has the fix.
 - An app or a volume that already has the name is recorded as it is, and the
-  row prints `exists`. Apply does not check the org of that app, or the size
-  or the region of that volume. If 2 volumes have the name `hub_data`, apply
-  records the first one that Fly lists.
+  row prints `exists`. Apply does not check the size or the region of that
+  volume. For the app, apply trusts the `--org` filter of the list call. It
+  does not read the org from the answer. If 2 volumes have the name
+  `hub_data`, apply records the first one that Fly lists.
 - A rerun makes no call for a row that the ledger lists.
 - The ledger id of the app row is the app name. The ledger id of the volume
   row is the id that Fly gave the volume.
@@ -332,25 +342,29 @@ What to know about these rows:
   `pending(C2b)`. The machine row prints `pending(C2c)`. The `fly` rows of the
   build pool print `pending(pool)`. Build all of them by hand.
 
-**The Fly token.** Fly's docs, <https://docs.fly.io/security/tokens>, name these
-kinds: the auth token that `fly auth login` makes, which works across the orgs
-of your account; a deploy token for 1 app; an ssh token and a machine-exec
-token for 1 app; an org deploy token, which manages 1 org and its resources,
-including apps; and a read-only org token. Fly's command reference says that
-`fly tokens create org -o <org>` makes a token that can manage one
-organization and all of its apps and resources. Those pages do not say which
-kind can create an app or a volume, and a read-only token cannot create
-anything. No real run of this installer has proved which kind is enough. An
-operator can start with the org token from this command, and put it in
-`FLY_API_TOKEN`:
+**The Fly token.** Fly's page on tokens, <https://docs.fly.io/security/tokens>,
+says this:
+
+- The auth token is created each time you log in with `fly auth login`. It is
+  used by `flyctl` "to create, manage, configure, and deploy all the apps in
+  any organization in your account".
+- Org-scoped tokens are "limited to managing a single org and its resources,
+  including apps".
+- App-scoped tokens are "limited to managing a single app and its resources".
+
+That page names no volume. It does not say in so many words that an org token
+can create an app. Fly's reference for `fly tokens create org` says that the
+token can manage one organization and all of its apps and resources. No real
+run of this installer has proved which kind is enough. An operator can start
+with the org token from this command, and put it in `FLY_API_TOKEN`:
 
 ```text
 fly tokens create org -o <org>
 ```
 
-Fly prints the whole token with a prefix, `FlyV1 ` and a space. Fly's docs say
-that the prefix is part of the token, so copy the whole string and quote it
-when you set it.
+The token starts with `FlyV1`, then 1 space. Fly's docs say that both are part
+of the token. So copy the whole string, and quote it when you set it in a
+shell.
 
 Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The storage rows
 print first. The action says what happened to the row:
@@ -369,7 +383,7 @@ print first. The action says what happened to the row:
   0 statements). Apply stops at this row and prints the cause.
 
 Apply appends one line to `<state-dir>/ledger.tsv` for each `created`,
-`deployed` and `exists` row, as soon as Cloudflare confirms it. It never
+`deployed` and `exists` row, as soon as the provider confirms it. It never
 changes or removes a line. Keep the state dir. Its ledger holds the D1
 database ids and the KV namespace id that the workers' wrangler configs need.
 The id of a worker's line is the worker's name.
@@ -527,7 +541,7 @@ gives no delete commands because no uninstall step reads the ledger yet.
 
 ## 11. Troubleshooting
 
-The five failures you're most likely to hit, with the exact text the installer
+The failures you're most likely to hit, with the exact text the installer
 prints.
 
 **The template as shipped.** Running the dry-run on a fresh copy prints
@@ -586,7 +600,8 @@ for `SELFHOST_HUB_VOLUME_GB`, and
 value to the form the text names. The installer never prints the key.
 
 **A Fly row prints `failed`.** The line that follows on stderr names the row and
-the step: `selfhost-install: fly app <name>: <step> failed (rc <n>)`, then
+the step: `selfhost-install: fly app <name>: <step> failed (rc <n>)` or
+`selfhost-install: fly volume <name>: <step> failed (rc <n>)`, then
 Fly's own text under it with your token masked. Each fix below ends with the
 same command again. It continues from the failed row.
 
@@ -603,12 +618,20 @@ same command again. It continues from the failed row.
   text, because it names the cause.
 - Step `create` of the volume: Fly refused the volume create. The app is
   already in the ledger. This call goes to `flyctl` directly, so the `rc` is
-  the one of `flyctl`, and the text is Fly's own. Fix: read the text, correct
+  the one of `flyctl`, or 124 when the 120 s limit ends the call, and the text
+  is Fly's own. Fix: read the text, correct
   the cause, and run the command again. The app row prints `recorded`.
-- Step `id lookup`: Fly created the volume, and the list call after it
-  failed. Apply writes no ledger line for the volume. Fix: list the volumes of
-  the app first with `fly volumes list -a <app>`. Then run the same command
-  again. It finds the volume and records it as `exists`.
+- Step `id lookup`: Fly created the volume, and the list call after it did
+  not give the volume id. Either the list call failed, or it worked and the
+  volume is not in it (the row then fails with rc 1). Apply writes no ledger
+  line for the volume. Do not run apply again at once: a rerun whose lookup
+  still does not see the volume creates a second volume named `hub_data`, and
+  Fly bills both. Fix: list the volumes of the app first with
+  `fly volumes list -a <app>`. Run the same apply command again only when the
+  list shows `hub_data`. Then apply finds the volume and records it as
+  `exists`. If the list does not show it after a few minutes, look at the app
+  in the Fly dashboard before you run apply again. It is not known whether
+  Fly's list can lag behind a create.
 - Step `ledger write`: Fly confirmed, and the append to `ledger.tsv` failed.
   Fix: make the state dir writable and run the command again. It finds the app
   or the volume by lookup and records it as `exists`.

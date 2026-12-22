@@ -59,7 +59,7 @@ FLY_ORG=
 # The Fly region of the volume and the machine, a 3-letter code such as iad.
 # No default: the region sets the price and the latency.
 SELFHOST_HUB_REGION=
-# The hub machine's size name, a Fly machine size name. The price of a size is
+# The hub machine's size name, a Fly machine size name. How to price a size is
 # in docs/SELF-HOST.md, section 3. No default: the size sets the bill.
 SELFHOST_HUB_VM_SIZE=
 # The hub machine's memory in MB, a whole number.

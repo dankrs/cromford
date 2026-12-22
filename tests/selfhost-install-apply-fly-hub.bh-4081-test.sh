@@ -48,6 +48,7 @@
 #   F5  the id lookup after the volume create fails: rc 5, nothing recorded for
 #       the volume; the same command then finds it as `exists`
 #   F6  a volume lookup that cannot read: rc 5, no create
+#   D1  the guide, the template and --help say what apply builds now
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-install-apply-fly-hub.bh-4081-test.sh
 set -uo pipefail
