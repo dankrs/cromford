@@ -288,7 +288,7 @@ slice_of() {  # slice_of <provider> <kind> <name> — `apply`, or the slice that
     "fly app")
       if [ "$3" = "$(get HARNESS_HUB_BOX)" ]; then echo apply; else echo pool; fi ;;
     "fly volume")
-      case "$3" in "$(get HARNESS_HUB_BOX)"/*) echo C2a ;; *) echo pool ;; esac ;;
+      if [ "$3" = "$(get HARNESS_HUB_BOX)/hub_data" ]; then echo apply; else echo pool; fi ;;
     "fly image")                echo C2b ;;
     "fly machine")              echo C2c ;;
     fly\ *)                     echo pool ;;
@@ -550,9 +550,10 @@ apply_worker() {  # apply_worker <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC
   ACT=deployed
 }
 
-# ── apply (BH-4081 slice C2a): the hub's Fly app ─────────────────────────────
-# Each Fly call goes through bin/lib/hub-move-fly.sh, which runs fly_seam in
-# place of flyctl. The token reaches flyctl in its environment only.
+# ── apply (BH-4081 slice C2a): the hub's Fly app and volume ──────────────────
+# Each Fly call but the volume create goes through bin/lib/hub-move-fly.sh,
+# which runs fly_seam in place of flyctl; the volume create calls fly_run. The
+# token reaches flyctl in its environment only.
 work_dir() {  # work_dir — make $WORK and its exit trap, once
   [ -z "$WORK" ] || return 0
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-install.XXXXXX") || { WORK=""; return 1; }
@@ -580,38 +581,59 @@ fly_do() {
   work_dir || return 2
   FLY_OUT=$("$@" </dev/null 2>"$WORK/fly.err"); rc=$?
   CF_OUT=$(cat "$WORK/fly.err")
+  : > "$WORK/fly.err"   # the raw stderr does not stay on disk
   N_CALLS=$((N_CALLS+1))
   return "$rc"
 }
 apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC, CF_OUT (the detail)
-  local name="$2" rc act=exists
+  local name="$2" kind="${R_KIND[$1]}" rc act=exists id="$2" app="${2%/*}" vol="${2##*/}"
   ACT=failed; CF_OUT=""
   FAIL_STEP=lookup
-  fly_do hmf_app_exists "$name"; rc=$?
-  if [ "$rc" = 1 ]; then
-    act=created; FAIL_STEP=create
-    fly_do hmf_app_create "$name" "$(get FLY_ORG)"; rc=$?
+  if [ "$kind" = volume ]; then
+    fly_do hmf_volume_find "$app" "$vol"; rc=$?
+    if [ "$rc" = 1 ]; then
+      act=created; FAIL_STEP=create
+      # Not hmf_volume_create: that seam passes no machine size. A volume is on
+      # 1 host and the machine must run on that host, so the --vm- flags make
+      # Fly put the volume on a host with room for the machine.
+      fly_do fly_run 120 volumes create "$vol" -a "$app" --size "$(get SELFHOST_HUB_VOLUME_GB)" \
+        -r "$(get SELFHOST_HUB_REGION)" --vm-size "$(get SELFHOST_HUB_VM_SIZE)" \
+        --vm-memory "$(get SELFHOST_HUB_VM_MEMORY_MB)" -y; rc=$?
+      if [ "$rc" = 0 ]; then
+        FAIL_STEP="id lookup"
+        fly_do hmf_volume_find "$app" "$vol"; rc=$?
+      fi
+    fi
+    id="$FLY_OUT"
+  else
+    fly_do hmf_app_exists "$name"; rc=$?
+    if [ "$rc" = 1 ]; then
+      act=created; FAIL_STEP=create
+      fly_do hmf_app_create "$name" "$(get FLY_ORG)"; rc=$?
+    fi
   fi
   if [ "$rc" != 0 ]; then
     FAIL_RC=$rc
     if [ "$rc" = 75 ]; then [ -z "$CF_OUT" ] || CF_OUT+=$'\n'; CF_OUT+="Fly answered: rate limited"; fi
     return
   fi
-  # The app is at Fly now. When this append fails, the next run finds it by
-  # lookup and records it as `exists`.
-  ledger_add fly app "$name" "$name" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return; }
+  # The app or the volume is at Fly now. When this append fails, the next run
+  # finds it by lookup and records it as `exists`.
+  ledger_add fly "$kind" "$name" "$id" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return; }
   ACT="$act"
 }
 
 # The preflight ends before the first RESOURCE line prints. It runs only when a
 # row needs a provider call, so a rerun over a full ledger needs no token.
 if [ "$MODE" = apply ]; then
-  # The Fly token moves to a shell variable that is not exported, before any
-  # child runs: only flyctl gets it (fly_run), never wrangler, a generator or
-  # npm ci. `unset` first, so a FLY_TOKEN exported by the shell is not kept.
+  # The Fly token moves to a shell variable that is not exported. This runs
+  # before wrangler, npm, the generators or flyctl start; the only tool that
+  # runs earlier is the `dirname` of the ROOT= line, from the operator's PATH.
+  # Only flyctl gets the token (fly_run). `unset` first, so a FLY_TOKEN
+  # exported by the shell is not kept.
   unset FLY_TOKEN; FLY_TOKEN="${FLY_API_TOKEN:-}"
   unset FLY_API_TOKEN FLY_ACCESS_TOKEN
-  need_cf=0; need_fly=0; need_tree=0
+  need_cf=0; need_fly=0; need_vol=0; need_tree=0
   for i in "${!R_ID[@]}"; do
     [ -z "$(false_term "${R_WHEN[$i]}")" ] || continue
     if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
@@ -620,6 +642,7 @@ if [ "$MODE" = apply ]; then
       [ "$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}" "$name")" = apply ] || continue
       in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" && continue
       case "${R_PROV[$i]}" in cloudflare) need_cf=1 ;; fly) need_fly=1 ;; esac
+      [ "${R_PROV[$i]} ${R_KIND[$i]}" != "fly volume" ] || need_vol=1
       if [ "${R_KIND[$i]}" = worker ] && worker_facts "$name" && [ -n "$W_TREE" ]; then need_tree=1; fi
     done
   done
@@ -637,6 +660,11 @@ if [ "$MODE" = apply ]; then
       command -v jq >/dev/null 2>&1 || PRE+=("jq is not on PATH (the Fly lookups read JSON with it)")
       # The Cloudflare check above already names a missing timeout.
       [ "$need_cf" = 1 ] || command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
+    fi
+    if [ "$need_vol" = 1 ]; then
+      for k in SELFHOST_HUB_REGION SELFHOST_HUB_VOLUME_GB SELFHOST_HUB_VM_SIZE SELFHOST_HUB_VM_MEMORY_MB; do
+        [ -n "$(get "$k")" ] || PRE+=("$k is blank (the hub volume needs it)")
+      done
     fi
     [ ! -e "$STATE" ] || [ -d "$STATE" ] || PRE+=("$STATE exists and is not a directory")
     if [ "$need_tree" = 1 ]; then
