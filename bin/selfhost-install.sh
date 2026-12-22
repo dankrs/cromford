@@ -228,6 +228,12 @@ for e in "${ents[@]+"${ents[@]}"}"; do
   case " ${PROJECTS[*]+"${PROJECTS[*]}"} " in *" $p "*) PROBLEMS+=("SELFHOST_PROJECTS names project $p twice"); continue ;; esac
   PROJECTS+=("$p")
 done
+# The hub app name is a positional flyctl argument, and a pool app is builder-<project>.
+v="$(get HARNESS_HUB_BOX)"
+case "$v" in -*) PROBLEMS+=("HARNESS_HUB_BOX=$v must not start with -") ;; esac
+for p in ${PROJECTS[@]+"${PROJECTS[@]}"}; do
+  [ "$v" != "builder-$p" ] || PROBLEMS+=("HARNESS_HUB_BOX=$v is also the name of the build-pool app of project $p; pick another name")
+done
 caps_off="$(get SELFHOST_CAPS_OFF)"
 case "$caps_off" in ''|0|1) ;; *) PROBLEMS+=("SELFHOST_CAPS_OFF=$caps_off: blank, 0 or 1 only") ;; esac
 if [ "$caps_off" != 1 ]; then
@@ -627,7 +633,17 @@ apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, F
   fi
   if [ "$rc" != 0 ]; then
     FAIL_RC=$rc
+    # rc 1 at the id lookup: the list was read and does not show the volume.
+    if [ -z "$CF_OUT" ] && [ "$FAIL_STEP $rc" != "id lookup 1" ]; then
+      CF_OUT="flyctl printed no error text; the call ran into its time limit, or its answer was not a JSON list"
+    fi
     if [ "$rc" = 75 ]; then [ -z "$CF_OUT" ] || CF_OUT+=$'\n'; CF_OUT+="Fly answered: rate limited"; fi
+    if [ "$FAIL_STEP" = "id lookup" ]; then
+      [ -z "$CF_OUT" ] || CF_OUT+=$'\n'
+      CF_OUT+="Fly created the volume $vol, and apply did not read its id."$'\n'
+      CF_OUT+="Before you run apply again, \`fly volumes list -a $app\` must show $vol."$'\n'
+      CF_OUT+="A rerun that does not see it creates a second billed volume."
+    fi
     return
   fi
   # The app or the volume is at Fly now. When this append fails, the next run
@@ -682,7 +698,8 @@ if [ "$MODE" = apply ]; then
     [ ! -e "$STATE" ] || [ -d "$STATE" ] || PRE+=("$STATE exists and is not a directory")
     if [ "$need_tree" = 1 ]; then
       command -v npm >/dev/null 2>&1 || PRE+=("npm is not on PATH (the harness-jobs worker needs npm ci)")
-      command -v jq >/dev/null 2>&1 || PRE+=("jq is not on PATH (the generators of the harness-jobs worker call it)")
+      # The Fly check above already names a missing jq.
+      [ "$need_fly" = 1 ] || command -v jq >/dev/null 2>&1 || PRE+=("jq is not on PATH (the generators of the harness-jobs worker call it)")
       for g in lanes-build.sh llm-sites-build.sh context-budgets-build.sh schema-build.sh; do
         [ -f "$ROOT/bin/$g" ] || PRE+=("bin/$g is absent (the harness-jobs worker is built with it)")
       done
@@ -752,7 +769,10 @@ for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
       # The run stops at the first failed row. The tool output, or the
       # cause that a worker row found, goes to stderr with each token value
       # replaced, in case a tool printed it.
-      echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; fix the cause and run the same command again" >&2
+      end="fix the cause and run the same command again"
+      # A Fly volume rerun that does not find the volume creates a second one.
+      [ "${R_PROV[$i]} $FAIL_STEP" != "fly id lookup" ] || end="read the lines below before you run any command again"
+      echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; $end" >&2
       tok="${CLOUDFLARE_API_TOKEN:-}"
       [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
       tok="${FLY_TOKEN:-}"

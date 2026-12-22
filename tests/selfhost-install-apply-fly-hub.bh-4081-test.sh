@@ -16,6 +16,9 @@
 #       refusals come in 1 message, the key value is never printed
 #   S2  the plan of a Fly hub: 5 hub rows in the order of work, the Tailscale key
 #   S3  a VM hub skips the 5 Fly hub rows
+#   S4  HARNESS_HUB_BOX that is the name of a pool app (builder-<project>) is
+#       refused in a dry-run
+#   S5  HARNESS_HUB_BOX that starts with - is refused in a dry-run
 #   H1  a clean Fly account: the app is created in the org and recorded; the
 #       other Fly rows print pending(C2b), pending(C2c), pending(pool); no row
 #       prints pending(C2a)
@@ -25,7 +28,8 @@
 #   V2  the same command again: 0 calls, the ledger is the same, no token
 #   V3  2 volumes named hub_data exist: the row is `exists` with the first id
 #   V4  a VM hub with no Fly token: the 5 rows are skip(hub=fly), 0 calls
-#   H4  each call had the token as both variables, no stdin, under timeout 120;
+#   H4  rc 0 and 5 calls with the volume create; each call had the token as
+#       both variables, no stdin, under timeout 120;
 #       the token is in no argument and no output; no wrangler call. The run
 #       gets a stdin that is a file, so only the installer's redirect gives
 #       flyctl /dev/null
@@ -35,18 +39,22 @@
 #       FLY_TOKEN the shell exported; flyctl does
 #   P1  no Fly token: rc 4, 0 calls; no Cloudflare token is asked for
 #   P2  no flyctl and no fly: rc 4 (P2b: `fly` alone is enough)
-#   P3  no jq: rc 4
+#   P3  no jq: rc 4 (P3b: the Fly rows and the jobs worker need jq, and the
+#       refusal names jq once)
 #   P4  the volume row has work and 4 settings are blank: rc 4, 0 calls, 1
 #       refusal names the 4 (P4b: no refusal when the volume is recorded)
 #   P5  both providers have work and no token is set: 1 refusal names both tokens
 #   P6  only Cloudflare has work: the refusal does not ask for the Fly token
-#   F1  a lookup that cannot read: rc 5, no create
+#   F1  a lookup that cannot read: rc 5, no create; the failure says that
+#       flyctl printed no error text
 #   F2  a rate limit: rc 5, the detail says so
 #   F3  a create that fails: rc 5, the token is masked; the same command then works
 #   F4  a volume create that fails: rc 5, the app is recorded; the same command
 #       then creates the volume
 #   F5  the id lookup after the volume create fails: rc 5, nothing recorded for
-#       the volume; the same command then finds it as `exists`
+#       the volume; the failure says to check `fly volumes list` before a rerun
+#       and not to run the same command again; the same command then finds it
+#       as `exists` (F5b: the list is read and does not show the volume, rc 1)
 #   F6  a volume lookup that cannot read: rc 5, no create
 #   D1  the guide, the template and --help say what apply builds now
 #
@@ -164,6 +172,12 @@ has "SECRET TS_AUTHKEY_HUB needed-by=fly-hub-machine" && ok || bad "S2 no Tailsc
 conf "$T/vm.conf" SELFHOST_HUB=vm SELFHOST_HUB_HOST=hub.acme.example; dry "$T/vm.conf"
 [ "$(grep -c '^RESOURCE fly .* skip(hub=fly) ' <<< "$OUT")" = 5 ] && ok || bad "S3 a VM hub does not skip the 5 Fly hub rows"
 
+# ── S4, S5: 2 hub names that are refused ─────────────────────────────────────
+conf "$T/s4.conf" HARNESS_HUB_BOX=builder-web; dry "$T/s4.conf"
+[ "$RC" = 1 ] && [ -z "$OUT" ] && grep -qxF '  HARNESS_HUB_BOX=builder-web is also the name of the build-pool app of project web; pick another name' <<< "$ERR" && ok || bad "S4 a hub named after a pool app: rc=$RC ($ERR)"
+conf "$T/s5.conf" HARNESS_HUB_BOX=-acme-hub; dry "$T/s5.conf"
+[ "$RC" = 1 ] && [ -z "$OUT" ] && grep -qxF '  HARNESS_HUB_BOX=-acme-hub must not start with -' <<< "$ERR" && ok || bad "S5 a hub name that starts with -: rc=$RC ($ERR)"
+
 # ── H1: a clean Fly account, the app row ─────────────────────────────────────
 fresh h1; apply
 [ "$RC" = 0 ] && ok || bad "H1 rc=$RC, want 0 ($ERR)"
@@ -220,7 +234,8 @@ has "RESOURCE vm host hub.acme.example pending(vm) from=SELFHOST_HUB_HOST" && ok
 
 # ── H4: what each call got, also with a stale FLY_ACCESS_TOKEN in the shell ──
 fresh h4; OUT=$(FLY_ACCESS_TOKEN=fixture-do-not-ship-other FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$T/full.conf" --apply --state "$ST" < "$T/full.conf" 2>"$T/h4.err"); RC=$?
-[ "$(calls_n)" -ge 2 ] && [ "$(grep -vc '|token=set|access=same|stdin=/dev/null|under=timeout 120$' "$FLY_LOG")" = 0 ] && ok || bad "H4 a call lacked the token, had another access token, had a stdin or ran outside timeout 120: $(cat "$FLY_LOG")"
+[ "$RC" = 0 ] && [ "$(calls_n)" = 5 ] && grep -q '^volumes create ' "$FLY_LOG" && ok || bad "H4 rc=$RC calls=$(calls_n), want 0 and 5 with a volume create ($(cat "$T/h4.err"))"
+[ "$(grep -vc '|token=set|access=same|stdin=/dev/null|under=timeout 120$' "$FLY_LOG")" = 0 ] && ok || bad "H4 a call lacked the token, had another access token, had a stdin or ran outside timeout 120: $(cat "$FLY_LOG")"
 printf '%s\n' "$OUT" > "$T/h4.out"
 grep -qF "$FTOKEN" "$FLY_LOG" "$T/h4.err" "$T/h4.out" && bad "H4 the token is in an argument or in output" || ok
 grep -q '^npx\|^wrangler' "$T/forbidden.log" && bad "H4 a run with only Fly work called wrangler" || ok
@@ -277,6 +292,9 @@ fresh p2b; pathrun p2b "$T/p2b.bin"
 fresh p3; pathrun p3 "$T/p3.bin"
 [ "$RC" = 4 ] && [ "$(calls_n)" = 0 ] && ok || bad "P3 no jq: rc=$RC calls=$(calls_n), want 4 and 0 ($ERR)"
 grep -qxF '  jq is not on PATH (the Fly lookups read JSON with it)' <<< "$ERR" && ok || bad "P3 the refusal does not name jq: $ERR"
+fresh p3b; grep -v $'^cloudflare\tworker\tharness-jobs\t' "$ST/ledger.tsv" > "$T/p3b.ledger" && mv "$T/p3b.ledger" "$ST/ledger.tsv"
+pathrun p3b "$T/p3.bin"
+[ "$RC" = 4 ] && [ "$(grep -c 'jq is not on PATH' <<< "$ERR")" = 1 ] && ok || bad "P3b the refusal does not name jq once: rc=$RC ($ERR)"
 
 # ── P4: the volume row has work and its 4 settings are blank ─────────────────
 conf "$T/p4.conf" SELFHOST_HUB_REGION= SELFHOST_HUB_VOLUME_GB= SELFHOST_HUB_VM_SIZE= SELFHOST_HUB_VM_MEMORY_MB=
@@ -308,6 +326,7 @@ fresh f1; echo 'apps list' > "$FLY_CLOUD/garbage"; apply
 [ "$RC" = 5 ] && ok || bad "F1 rc=$RC, want 5 ($ERR)"
 grep -qF 'fly app acme-hub: lookup failed (rc 2)' <<< "$ERR" && ok || bad "F1 the failure does not name the lookup: $ERR"
 grep -q '^apps create' "$FLY_LOG" && bad "F1 a lookup that cannot read tried a create" || ok
+grep -qxF '  flyctl printed no error text; the call ran into its time limit, or its answer was not a JSON list' <<< "$ERR" && ok || bad "F1 a failure with no error text names no cause: $ERR"
 [ "$(ledger_n)" = 7 ] && grep -q '^SUMMARY .* failed=1 ' <<< "$OUT" && ok || bad "F1 ledger has $(ledger_n) lines, summary: $(grep '^SUMMARY' <<< "$OUT")"
 fresh f2; echo 'apps list' > "$FLY_CLOUD/ratelimit"; apply
 [ "$RC" = 5 ] && grep -qF 'lookup failed (rc 75)' <<< "$ERR" && ok || bad "F2 rc=$RC, want 5 and rc 75 ($ERR)"
@@ -332,8 +351,15 @@ rm "$FLY_CLOUD/fail"; apply
 fresh f5; printf 'volumes list\n2\n' > "$FLY_CLOUD/failnth"; apply
 [ "$RC" = 5 ] && grep -qF 'fly volume acme-hub/hub_data: id lookup failed' <<< "$ERR" && ok || bad "F5 rc=$RC, want 5 at the id lookup ($ERR)"
 grep -q $'^fly\tvolume\t' "$ST/ledger.tsv" && bad "F5 a volume with no id lookup was recorded" || ok
+grep -qF '`fly volumes list -a acme-hub` must show hub_data' <<< "$ERR" && grep -qF 'creates a second billed volume' <<< "$ERR" && ok || bad "F5 the failure does not say what to check before a rerun: $ERR"
+grep -qF 'run the same command again' <<< "$ERR" && bad "F5 the failure says to run the same command again: $ERR" || ok
 rm "$FLY_CLOUD/failnth"; apply
 [ "$RC" = 0 ] && has "RESOURCE fly volume acme-hub/hub_data exists from=HARNESS_HUB_BOX" && grep -q $'^fly\tvolume\tacme-hub/hub_data\tvol_fixture_1\t' "$ST/ledger.tsv" && ok || bad "F5 resume: rc=$RC, the volume is not exists with its id ($ERR)"
+fresh f5b; printf 'volumes list\n2\n' > "$FLY_CLOUD/emptynth"; apply
+[ "$RC" = 5 ] && grep -qF 'fly volume acme-hub/hub_data: id lookup failed (rc 1)' <<< "$ERR" && ok || bad "F5b rc=$RC, want 5 at the id lookup with rc 1 ($ERR)"
+grep -qF '`fly volumes list -a acme-hub` must show hub_data' <<< "$ERR" && grep -qF 'creates a second billed volume' <<< "$ERR" && ok || bad "F5b the failure does not say what to check before a rerun: $ERR"
+grep -qF 'flyctl printed no error text' <<< "$ERR" && bad "F5b a list that was read is called unreadable: $ERR" || ok
+grep -q $'^fly\tvolume\t' "$ST/ledger.tsv" && bad "F5b a volume with no id was recorded" || ok
 fresh f6; echo 'volumes list' > "$FLY_CLOUD/garbage"; apply
 [ "$RC" = 5 ] && grep -qF 'fly volume acme-hub/hub_data: lookup failed (rc 2)' <<< "$ERR" && ok || bad "F6 rc=$RC, want 5 and lookup failed (rc 2) ($ERR)"
 grep -q '^volumes create' "$FLY_LOG" && bad "F6 a lookup that cannot read tried a create" || ok

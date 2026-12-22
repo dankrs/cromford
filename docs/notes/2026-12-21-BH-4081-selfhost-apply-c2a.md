@@ -134,6 +134,11 @@ run over a full ledger needs no token.
   (`fly volumes list -a <app>`) first, to run apply again only when the list
   shows `hub_data`, and to look at the app in the Fly dashboard when it does
   not.
+- Whether Fly accepts every `--vm-memory` value at a volume create. The
+  installer checks only that `SELFHOST_HUB_VM_MEMORY_MB` is a positive whole
+  number.
+- That the suites pass with GNU `timeout`. They ran in WSL2, where
+  `timeout --version` prints `timeout (uutils coreutils) 0.10.0`.
 
 
 ## Known limits

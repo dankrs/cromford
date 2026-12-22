@@ -229,7 +229,8 @@ is malformed.
 `--apply` creates the Cloudflare storage rows of your plan, deploys the 3
 workers, and, when `SELFHOST_HUB=fly`, creates the hub's Fly app and volume.
 Every other row is still built by hand from your dry-run plan,
-following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md). The plan gives you the
+following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md), except the hub's 2 Fly
+image rows and its Fly machine row (see below). The plan gives you the
 exact names, env lines and secret names to use.
 
 Put a Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN`.
@@ -340,8 +341,10 @@ What to know about these rows:
 - The ledger id of the app row is the app name. The ledger id of the volume
   row is the id that Fly gave the volume.
 - The 2 image rows (`<HARNESS_HUB_BOX>/base` and `<HARNESS_HUB_BOX>/hub`) print
-  `pending(C2b)`. The machine row prints `pending(C2c)`. The `fly` rows of the
-  build pool print `pending(pool)`. Build all of them by hand.
+  `pending(C2b)`. The machine row prints `pending(C2c)`. The next versions of
+  the installer build these 3 rows. This guide has no procedure to build them
+  by hand, so do not build them by hand. The `fly` rows of the build pool
+  print `pending(pool)`. Build them by hand.
 
 **The Fly token.** Fly's page on tokens, <https://docs.fly.io/security/tokens>,
 says this:
@@ -376,8 +379,9 @@ print first. The action says what happened to the row:
 - `exists`: your account already had it. Apply did not change it.
 - `recorded`: your ledger already had it. Apply made no call for it.
 - `skip(<term>)`: a setting turns the row off.
-- `pending(<slice>)`: a later version of the installer creates it. Build it
-  by hand today.
+- `pending(<slice>)`: a later version of the installer creates it. Do not
+  build a `pending(C2b)` or `pending(C2c)` row by hand. Build every other
+  `pending` row by hand today.
 - `failed`: a Cloudflare call or the ledger write failed, or a Fly call
   failed, or a local step of a worker row failed: `ids`, `copy`, `config`, `compose` (a generator),
   `install` (`npm ci`), or the local check of `schema` (no `schema.sql`, or
@@ -391,7 +395,8 @@ The id of a worker's line is the worker's name.
 
 A second run with the same command makes 0 calls and needs no token. If a run
 fails, fix the cause and run the same command again. It continues from the
-failed row. When the `harness-jobs` row runs again, it sends the whole schema
+failed row. The exception is a failed `id lookup` of the Fly volume: read its
+entry in section 11 before you run apply again. When the `harness-jobs` row runs again, it sends the whole schema
 again. Every statement of the schema can run again. A worker that the ledger
 lists is not deployed again, so a later change to its source needs a deploy
 by hand. If you ran apply with an older version of the installer, run the same
@@ -609,7 +614,8 @@ same command again. It continues from the failed row.
 - Step `lookup` (app or volume): the list call failed, or its answer was not
   a JSON list. Apply makes no create after a failed lookup. Cause: the text
   under the line names it, for example a token that Fly refuses or a network
-  failure. Fix: read that text and correct the cause. If the text says
+  failure, or says that `flyctl` printed no error text (a call that ran into
+  its time limit, or an answer that was not a JSON list). Fix: read that text and correct the cause. If the text says
   `Fly answered: rate limited`, wait and run the command again.
 - Step `create` of the app: Fly refused the create. A Fly app name is global.
   A name that another account holds fails here with Fly's message. So does a
@@ -632,7 +638,10 @@ same command again. It continues from the failed row.
   list shows `hub_data`. Then apply finds the volume and records it as
   `exists`. If the list does not show it after a few minutes, look at the app
   in the Fly dashboard before you run apply again. It is not known whether
-  Fly's list can lag behind a create.
+  Fly's list can lag behind a create. The 4th field of the volume's ledger
+  line is the volume id that apply recorded. If 2 volumes named `hub_data` exist, destroy by
+  hand the one whose id is not in the ledger. Nothing locks a state dir, so
+  run 1 apply at a time.
 - Step `ledger write`: Fly confirmed, and the append to `ledger.tsv` failed.
   Fix: make the state dir writable and run the command again. It finds the app
   or the volume by lookup and records it as `exists`.

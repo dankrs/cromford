@@ -29,6 +29,8 @@
 #              call fails the way `fail` does. The count is kept in failnth.n.
 #   ratelimit  line 1 is an args prefix: the call fails with a rate limit
 #   garbage    line 1 is an args prefix: the call prints `not json` and exits 0
+#   emptynth   line 1 is an args prefix, line 2 a number N: the Nth matching
+#              call prints `[]` and exits 0. The count is kept in emptynth.n.
 selfhost_fly_stub() {
   mkdir -p "$1" || return 1
   cat > "$1/flyctl" <<'STUB'
@@ -66,6 +68,15 @@ fi
 if [ -f "$C/garbage" ]; then
   f=$(line "$C/garbage")
   case "$args" in "$f"*) echo "not json"; exit 0 ;; esac
+fi
+if [ -f "$C/emptynth" ]; then
+  { IFS= read -r f; IFS= read -r nth; } < "$C/emptynth"
+  case "$args" in
+    "$f"*)
+      k=0; [ -f "$C/emptynth.n" ] && k=$(line "$C/emptynth.n")
+      k=$((k+1)); echo "$k" > "$C/emptynth.n"
+      [ "$k" = "$nth" ] && { echo "[]"; exit 0; } ;;
+  esac
 fi
 case "$args" in
   "apps list --json --org "*)
