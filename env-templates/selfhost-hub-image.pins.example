@@ -1,0 +1,39 @@
+# selfhost-hub-image.pins.example — the tool versions of the hub images.
+#
+# bin/selfhost-install.sh --apply builds 2 images for a Fly hub: the base image
+# (fly/Dockerfile) and the hub image (fly/hub/Dockerfile). Each tool in them is
+# installed at the version that this file pins.
+#
+# Copy this file to hub-image.pins in the folder of your settings file (the
+# file that you give to --config). Then write a version after each `=`.
+#
+# Form: name=x.y.z on each line, three numbers with dots and no leading v.
+# A line that starts with # is a comment. A blank line is ignored.
+#
+# The installer looks no version up. You choose each version. The line above
+# each name says where the releases of that tool are published.
+
+# node: https://nodejs.org/dist/
+node=
+# playwright: the npm package playwright
+playwright=
+# semgrep: the pip package semgrep
+semgrep=
+# tailscale: the apt repository https://pkgs.tailscale.com/stable/ubuntu/
+tailscale=
+# gh: https://github.com/cli/cli/releases
+gh=
+# bun: https://github.com/oven-sh/bun/releases (write x.y.z of the tag bun-vx.y.z)
+bun=
+# codegraph: the npm package @colbymchenry/codegraph
+codegraph=
+# rtk: https://github.com/rtk-ai/rtk/releases
+rtk=
+# flyctl: https://github.com/superfly/flyctl/releases
+flyctl=
+# claude_code: the npm package @anthropic-ai/claude-code
+claude_code=
+# codex: the npm package @openai/codex
+codex=
+# pnpm: the npm package pnpm (corepack installs it)
+pnpm=

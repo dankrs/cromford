@@ -12,7 +12,9 @@
 # dir, and `npm` is a stub that logs its call and makes node_modules/. The
 # generators are the real ones: they are local and make no network call. No
 # case reaches a network: wrangler, fly, flyctl, gh, curl, wget and git are
-# stubs that must never be called.
+# stubs that must never be called. The tree's catalog has no fly-hub-app,
+# fly-hub-volume, fly-hub-image-base and fly-hub-image rows: the Fly hub suites
+# own them.
 #
 #   J1  clean account: 3 workers deployed, harness-jobs first; 7 ledger lines, 15 + NCH calls
 #   J2  the jobs config holds the operator's ids; the whole schema went to D1 before the deploy
@@ -69,7 +71,7 @@ for s in bin/selfhost-install.sh bin/lanes-build.sh bin/llm-sites-build.sh bin/c
 done
 mkdir -p "$TREE/env-templates" "$TREE/worker"
 cp -R "$REPO/catalog" "$TREE/catalog"
-grep -vE $'^(fly-hub-app|fly-hub-volume)\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
+grep -vE $'^(fly-hub-app|fly-hub-volume|fly-hub-image-base|fly-hub-image)\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
 # tests/lib/scratch.sh composes catalog/context-budgets.json in the repo,
 # tests/lib/jobs-schema.sh composes worker/jobs/schema.sql there, npm makes
 # worker/jobs/node_modules, and a work tree can hold the other renders. The

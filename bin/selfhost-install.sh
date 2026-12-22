@@ -657,6 +657,49 @@ apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, F
   ACT="$act"
 }
 
+# ── apply (BH-4081 slice C2b): the hub images ────────────────────────────────
+# The 2 hub images are built with the tool versions of the pins file, which the
+# operator writes: hub-image.pins in the folder of the settings file. A refusal
+# names a line number and a pin name, never a value of the file.
+# The value of `$(dirname "$CONFIG")/hub-image.pins`, with no dirname: no tool
+# of the operator's PATH runs before the preflight moves the Fly token.
+case "$CONFIG" in */*) PINS_FILE="${CONFIG%/*}/hub-image.pins" ;; *) PINS_FILE="./hub-image.pins" ;; esac
+PIN_NAMES=(); PIN_N=(); PIN_V=()
+is_hub_image() {  # is_hub_image <provider> <kind> <name> — rc 0 for a hub image row
+  [ "$1 $2" = "fly image" ] || return 1
+  case "$3" in "$(get HARNESS_HUB_BOX)"/*) return 0 ;; esac
+  return 1
+}
+pin_idx() {  # pin_idx <name> — set PI to the index of <name> in PIN_N; rc 1 when not set
+  PI=0
+  while [ "$PI" -lt "${#PIN_N[@]}" ]; do [ "${PIN_N[$PI]}" = "$1" ] && return 0; PI=$((PI+1)); done
+  return 1
+}
+pin() { if pin_idx "$1"; then printf '%s' "${PIN_V[$PI]}"; fi; }
+pins_load() {  # pins_load <file> — PIN_N, PIN_V; each problem goes to PRE
+  local f="$1" line n=0 k v nm ws=$' \t' pin_re='^([a-z0-9_]+)=(.*)$'
+  PIN_NAMES=()
+  while read -r nm; do [ -z "$nm" ] || PIN_NAMES+=("$nm"); done <<< "$(bake_dep_names)"
+  PIN_NAMES+=(claude_code codex pnpm)
+  if [ ! -f "$f" ]; then
+    PRE+=("$f is absent (the hub image rows need it; copy env-templates/selfhost-hub-image.pins.example)"); return
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n+1))
+    line="${line%$'\r'}"
+    line="${line%"${line##*[!$ws]}"}"
+    [ "$n" != 1 ] || line="${line#$'\357\273\277'}"
+    case "$line" in ''|'#'*) continue ;; esac
+    if ! [[ "$line" =~ $pin_re ]]; then PRE+=("$f line $n: no name=x.y.z form"); continue; fi
+    k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+    case " ${PIN_NAMES[*]+"${PIN_NAMES[*]}"} " in *" $k "*) ;; *) PRE+=("$f line $n: $k is not a pin name"); continue ;; esac
+    if pin_idx "$k"; then PRE+=("$f line $n: $k is set twice"); continue; fi
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || PRE+=("$f line $n: the value of $k is not x.y.z (3 numbers with dots, no leading v)")
+    PIN_N+=("$k"); PIN_V+=("$v")
+  done < "$f"
+  for nm in ${PIN_NAMES[@]+"${PIN_NAMES[@]}"}; do pin_idx "$nm" || PRE+=("$f: $nm has no line"); done
+}
+
 # The preflight ends before the first RESOURCE line prints. It runs only when a
 # row needs a provider call, so a rerun over a full ledger needs no token.
 if [ "$MODE" = apply ]; then
@@ -667,12 +710,17 @@ if [ "$MODE" = apply ]; then
   # exported by the shell is not kept.
   unset FLY_TOKEN; FLY_TOKEN="${FLY_API_TOKEN:-}"
   unset FLY_API_TOKEN FLY_ACCESS_TOKEN
-  need_cf=0; need_fly=0; need_vol=0; need_tree=0
+  need_cf=0; need_fly=0; need_vol=0; need_tree=0; need_img=0
   for i in "${!R_ID[@]}"; do
     [ -z "$(false_term "${R_WHEN[$i]}")" ] || continue
     if [[ ",${R_WHEN[$i]}," == *",per-project,"* ]]; then targets=(${PROJECTS[@]+"${PROJECTS[@]}"}); else targets=(""); fi
     for p in ${targets[@]+"${targets[@]}"}; do
       name="$(expand "${R_NAME[$i]}" "$p")"
+      # Before the slice check: the pins file is checked also while slice_of
+      # still answers C2b for the image rows.
+      if is_hub_image "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" && ! in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name"; then
+        need_img=1; need_fly=1
+      fi
       [ "$(slice_of "${R_PROV[$i]}" "${R_KIND[$i]}" "$name")" = apply ] || continue
       in_ledger "${R_PROV[$i]}" "${R_KIND[$i]}" "$name" && continue
       case "${R_PROV[$i]}" in cloudflare) need_cf=1 ;; fly) need_fly=1 ;; esac
@@ -699,6 +747,19 @@ if [ "$MODE" = apply ]; then
       for k in SELFHOST_HUB_REGION SELFHOST_HUB_VOLUME_GB SELFHOST_HUB_VM_SIZE SELFHOST_HUB_VM_MEMORY_MB; do
         [ -n "$(get "$k")" ] || PRE+=("$k is blank (the hub volume needs it)")
       done
+    fi
+    if [ "$need_img" = 1 ]; then
+      for src in bin/lib/bake-deps.sh fly/Dockerfile fly/hub/Dockerfile fly/hub/entrypoint.sh; do
+        if [ ! -f "$ROOT/$src" ]; then PRE+=("$src is absent (the hub image rows are built from it)")
+        elif [ "$src" != bin/lib/bake-deps.sh ] && grep -q $'\r' "$ROOT/$src"; then
+          PRE+=("$src has CRLF line ends (build the hub image from a checkout with LF line ends)")
+        fi
+      done
+      if [ -f "$ROOT/bin/lib/bake-deps.sh" ]; then
+        # shellcheck source=bin/lib/bake-deps.sh
+        . "$ROOT/bin/lib/bake-deps.sh"
+        pins_load "$PINS_FILE"
+      fi
     fi
     [ ! -e "$STATE" ] || [ -d "$STATE" ] || PRE+=("$STATE exists and is not a directory")
     if [ "$need_tree" = 1 ]; then

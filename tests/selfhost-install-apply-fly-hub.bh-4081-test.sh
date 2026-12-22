@@ -7,7 +7,12 @@
 # hub volume row.
 # Every case drives the real script. `flyctl` is the PATH stub of
 # tests/lib/selfhost-fly-stub.sh over a fake Fly account in the scratch dir.
-# Each apply case starts with the 7 Cloudflare rows in the ledger. No case
+# Each apply case starts with the 7 Cloudflare rows in the ledger. The S cases
+# are dry-runs with the full catalog. The apply cases run with a catalog that
+# has no fly-hub-image-base and no fly-hub-image row (SELFHOST_CATALOG), because
+# tests/selfhost-install-apply-fly-image.bh-4081-test.sh owns the 2 hub image
+# rows; only V4 runs with the full catalog, so it still proves that a VM hub
+# skips the 5 Fly hub rows. No case
 # reaches a network: wrangler, gh, curl, wget, npx, npm and git are PATH stubs
 # that must never be called. Only X1 puts a wrapper npx first on PATH, over the
 # wrangler stub of tests/lib/selfhost-wrangler-stub.sh.
@@ -20,8 +25,8 @@
 #       refused in a dry-run
 #   S5  HARNESS_HUB_BOX that starts with - is refused in a dry-run
 #   H1  a clean Fly account: the app is created in the org and recorded; the
-#       other Fly rows print pending(C2b), pending(C2c), pending(pool); no row
-#       prints pending(C2a)
+#       other Fly rows print pending(C2c), pending(pool); no row prints
+#       pending(C2a) or pending(C2b)
 #   H3  an app that exists is `exists`, with no create
 #   V1  a clean Fly account: the app and the volume are created; the volume
 #       create carries the size, the region, the machine size and the memory
@@ -180,6 +185,12 @@ conf "$T/s4.conf" HARNESS_HUB_BOX=builder-web; dry "$T/s4.conf"
 conf "$T/s5.conf" HARNESS_HUB_BOX=-acme-hub; dry "$T/s5.conf"
 [ "$RC" = 1 ] && [ -z "$OUT" ] && grep -qxF '  HARNESS_HUB_BOX=-acme-hub must not start with -' <<< "$ERR" && ok || bad "S5 a hub name that starts with -: rc=$RC ($ERR)"
 
+# The apply cases run with a catalog that has no fly-hub-image-base and no
+# fly-hub-image row: tests/selfhost-install-apply-fly-image.bh-4081-test.sh
+# owns the 2 hub image rows and their pins file. V4 runs with the full catalog.
+grep -vE $'^(fly-hub-image-base|fly-hub-image)\t' "$REPO/catalog/selfhost/resources.tsv" > "$T/catalog.tsv"
+export SELFHOST_CATALOG="$T/catalog.tsv"
+
 # ── H1: a clean Fly account, the app row ─────────────────────────────────────
 fresh h1; apply
 [ "$RC" = 0 ] && ok || bad "H1 rc=$RC, want 0 ($ERR)"
@@ -190,7 +201,7 @@ grep -qF 'apps list --json --org acme-fly|' "$FLY_LOG" && ok || bad "H1 the look
 [ "$(cat "$FLY_CLOUD/apps/acme-hub" 2>/dev/null)" = acme-fly ] && ok || bad "H1 the fake account has no app in the org"
 grep -q 'pending(C2)' <<< "$OUT" && bad "H1 a row still prints pending(C2)" || ok
 grep -q 'pending(C2a)' <<< "$OUT" && bad "H1 a row still prints pending(C2a)" || ok
-[ "$(grep -c '^RESOURCE fly image .* pending(C2b) ' <<< "$OUT")" = 2 ] && ok || bad "H1 the 2 image rows are not pending(C2b)"
+grep -q 'pending(C2b)' <<< "$OUT" && bad "H1 a row prints pending(C2b)" || ok
 has "RESOURCE fly machine acme-hub/hub pending(C2c) from=HARNESS_HUB_BOX" && ok || bad "H1 the machine row is not pending(C2c)"
 has "RESOURCE fly app builder-web pending(pool) from=SELFHOST_PROJECTS" && ok || bad "H1 a pool row is not pending(pool)"
 
@@ -209,7 +220,7 @@ grep -q $'^fly\tvolume\tacme-hub/hub_data\tvol_fixture_1\t' "$ST/ledger.tsv" && 
 grep -qF 'volumes create hub_data -a acme-hub --size 50 -r iad --vm-size shared-cpu-4x --vm-memory 8192 -y|' "$FLY_LOG" && ok || bad "V1 the create did not carry the size, the region, the machine size and the memory: $(grep '^volumes create' "$FLY_LOG")"
 grep -q '^volumes create.*|under=timeout 120$' "$FLY_LOG" && ok || bad "V1 the volume create ran outside timeout 120"
 nres=$(grep -c '^RESOURCE ' <<< "$OUT")
-has "SUMMARY resources=$nres created=2 deployed=0 exists=0 recorded=7 skipped=5 pending=10 failed=0 live_calls=5 writes=2" && ok || bad "V1 summary: $(grep '^SUMMARY' <<< "$OUT")"
+has "SUMMARY resources=$nres created=2 deployed=0 exists=0 recorded=7 skipped=5 pending=8 failed=0 live_calls=5 writes=2" && ok || bad "V1 summary: $(grep '^SUMMARY' <<< "$OUT")"
 [ "$(grep $'^fly\t' "$ST/ledger.tsv" | cut -f5 | sort -u | grep -c .)" = 1 ] && ok || bad "V1 the 2 lines of the run do not share 1 time"
 
 # ── V2: the same command again ───────────────────────────────────────────────
@@ -229,7 +240,7 @@ grep -q '^volumes create' "$FLY_LOG" && bad "V3 a create ran for a volume that e
 # ── V4: a VM hub with no Fly token ───────────────────────────────────────────
 # FTOKEN= for this call only: apply passes an empty FLY_API_TOKEN, which the
 # installer reads as no token.
-fresh v4; CONF="$T/vm.conf"; FTOKEN= apply; CONF=""
+fresh v4; CONF="$T/vm.conf"; SELFHOST_CATALOG= FTOKEN= apply; CONF=""
 [ "$RC" = 0 ] && [ "$(calls_n)" = 0 ] && ok || bad "V4 rc=$RC calls=$(calls_n), want 0 and 0 ($ERR)"
 [ "$(grep -c '^RESOURCE fly .* skip(hub=fly) ' <<< "$OUT")" = 5 ] && ok || bad "V4 a VM hub does not skip the 5 Fly hub rows"
 has "RESOURCE vm host hub.acme.example pending(vm) from=SELFHOST_HUB_HOST" && ok || bad "V4 the VM row is not pending(vm): $(grep '^RESOURCE vm' <<< "$OUT")"

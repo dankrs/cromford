@@ -11,6 +11,8 @@
 # fly, flyctl, gh, curl, wget, git and npm are stubs that must never be called.
 # The tree's catalog has no cf-worker-jobs row, so the suite tests its own 2
 # workers; tests/selfhost-install-apply-jobs.bh-4081-test.sh owns the jobs worker.
+# It also has no fly-hub-app, fly-hub-volume, fly-hub-image-base and
+# fly-hub-image rows: the Fly hub suites own them.
 #
 #   W1  clean account: storage rows first, then both workers; 6 ledger lines, 14 calls
 #   W2  the config wrangler saw holds the operator's ids; the locks schema was sent
@@ -53,7 +55,7 @@ TREE="$T/tree"
 scratch_install_closure bin/selfhost-install.sh "$TREE" >/dev/null || exit 1
 mkdir -p "$TREE/catalog" "$TREE/env-templates" "$TREE/worker"
 cp -R "$REPO/catalog/selfhost" "$TREE/catalog/selfhost"
-grep -vE $'^(cf-worker-jobs|fly-hub-app|fly-hub-volume)\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
+grep -vE $'^(cf-worker-jobs|fly-hub-app|fly-hub-volume|fly-hub-image-base|fly-hub-image)\t' "$REPO/catalog/selfhost/resources.tsv" > "$TREE/catalog/selfhost/resources.tsv"
 cp "$REPO/env-templates/selfhost.conf.example" "$TREE/env-templates/"
 cp -R "$REPO/locks-worker" "$TREE/locks-worker"
 cp -R "$REPO/worker/watchdog" "$TREE/worker/watchdog"

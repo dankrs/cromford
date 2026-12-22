@@ -10,9 +10,11 @@
 # shapes it prints are the ones wrangler 4.176.0 prints. No case reaches a
 # network: wrangler, fly, flyctl, gh, curl, wget and npm are stubs that must
 # never be called. The suite's catalog has no cf-worker-jobs row and no
-# fly-hub-app and fly-hub-volume rows (SELFHOST_CATALOG);
-# tests/selfhost-install-apply-jobs.bh-4081-test.sh owns the jobs worker and
-# tests/selfhost-install-apply-fly-hub.bh-4081-test.sh owns the 2 Fly hub rows.
+# fly-hub-app, fly-hub-volume, fly-hub-image-base and fly-hub-image rows
+# (SELFHOST_CATALOG); tests/selfhost-install-apply-jobs.bh-4081-test.sh owns
+# the jobs worker, tests/selfhost-install-apply-fly-hub.bh-4081-test.sh owns
+# the 2 Fly hub rows and tests/selfhost-install-apply-fly-image.bh-4081-test.sh
+# owns the 2 hub image rows.
 #
 #   A1  clean account: 4 rows created, 2 workers deployed, 6 ledger lines, 14 calls
 #   A2  rerun: 0 calls, no token needed, ledger byte-identical
@@ -57,7 +59,7 @@ selfhost_wrangler_stub "$T/stubs"
 export PATH="$T/stubs:$PATH"
 # The catalog without the jobs worker row (see the header). Exported once:
 # the suite also calls the installer outside apply().
-grep -vE $'^(cf-worker-jobs|fly-hub-app|fly-hub-volume)\t' "$REPO/catalog/selfhost/resources.tsv" > "$T/catalog.tsv"
+grep -vE $'^(cf-worker-jobs|fly-hub-app|fly-hub-volume|fly-hub-image-base|fly-hub-image)\t' "$REPO/catalog/selfhost/resources.tsv" > "$T/catalog.tsv"
 export SELFHOST_CATALOG="$T/catalog.tsv"
 
 # conf <file> [KEY=VAL ...] — the template with blanks filled by made-up values,

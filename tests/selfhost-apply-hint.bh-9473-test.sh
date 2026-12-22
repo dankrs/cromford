@@ -13,8 +13,8 @@
 #   A3  A1 creates nothing; A2 leaves the ledger as it was; no sk-ant- anywhere
 #
 # The ledger already holds the four storage rows, the three worker rows and the
-# 2 Fly hub rows (app and volume), so no case makes a provider call and no
-# token is set.
+# 4 Fly hub rows (app, volume and the 2 images), so no case makes a provider
+# call, no token is set and no pins file is read.
 #
 # Run: HARNESS_TEST_SANDBOX=1 bash tests/selfhost-apply-hint.bh-9473-test.sh
 set -uo pipefail
@@ -61,6 +61,7 @@ for row in 'd1 harness-jobs' 'd1 harness-locks' 'kv harness-watchdog' 'r2 acme-b
   printf 'cloudflare\t%s\t%s\tid-example\t2026-10-04T00:00:00Z\n' "${row% *}" "${row#* }"
 done > "$T/state/ledger.tsv"
 printf 'fly\tapp\tacme-hub\tacme-hub\t2026-10-04T00:00:00Z\nfly\tvolume\tacme-hub/hub_data\tvol_example\t2026-10-04T00:00:00Z\n' >> "$T/state/ledger.tsv"
+printf 'fly\timage\tacme-hub/base\tregistry.fly.io/acme-hub:base-example\t2026-10-04T00:00:00Z\nfly\timage\tacme-hub/hub\tregistry.fly.io/acme-hub:hub-example\t2026-10-04T00:00:00Z\n' >> "$T/state/ledger.tsv"
 cp "$T/state/ledger.tsv" "$T/ledger.before"
 before=$(cd "$T/work" && ls -A | sort)
 
@@ -82,7 +83,7 @@ NL=$(grep -c . "$T/err2")
 grep -qF 'bin/load-project.sh --claude-auth' <<< "$L" && ok || bad "A2 the hint does not name bin/load-project.sh --claude-auth: $L"
 grep -qF 'PROJECT ACCOUNTS' <<< "$L" && ok || bad "A2 the hint does not name PROJECT ACCOUNTS: $L"
 grep -qF 'cost_ceiling.<project>' <<< "$L" && ok || bad "A2 the hint does not name cost_ceiling.<project>: $L"
-grep -q '^SUMMARY .* recorded=9 .* live_calls=0 writes=0$' <<< "$OUT" && ok || bad "A2 the apply did not run over the full ledger: $OUT"
+grep -q '^SUMMARY .* recorded=11 .* live_calls=0 writes=0$' <<< "$OUT" && ok || bad "A2 the apply did not run over the full ledger: $OUT"
 
 # A2b
 OUT=$(bash "$SH" --config "$T/work/oauth.conf" --apply --state "$T/state" 2>"$T/err2b"); RC=$?
