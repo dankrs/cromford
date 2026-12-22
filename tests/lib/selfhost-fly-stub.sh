@@ -20,6 +20,14 @@
 #   apps create <app> --org <org>  (a name taken in any org fails)
 #   volumes list -a <app> --json
 #   volumes create <name> -a <app> --size <n> -r <region> --vm-size <s> --vm-memory <m> -y
+#   deploy --app <app> --config <file> --dockerfile <file> --build-only --push
+#          --remote-only --image-label <label> [--build-arg K=V]... <context dir>
+#                                  (the app must exist, the config must be the 1
+#                                  line `app = "<app>"`. It saves builds/<kind>.Dockerfile
+#                                  and builds/<kind>.files, the context's files 3
+#                                  levels deep; <kind> is the label up to its first -.
+#                                  It prints `--> Building image done`, `image:
+#                                  registry.fly.io/<app>:<label>`, `image size: 10 MB`)
 # Any other call prints `stub: unknown flyctl args: <args>` and exits 2.
 #
 # Failure switches, files in $FLY_CLOUD, each read before the command runs:
@@ -33,6 +41,9 @@
 #              call prints `[]` and exits 0. The count is kept in emptynth.n.
 #   silent     line 1 is an args prefix, line 2 an exit code: the call prints
 #              nothing and exits with that code
+#   noimage    line 1 is an args prefix: a deploy prints its first and third
+#              line only and exits 0
+#   imgstderr  (the file exists) a deploy prints its image: line on stderr
 selfhost_fly_stub() {
   mkdir -p "$1" || return 1
   cat > "$1/flyctl" <<'STUB'
@@ -121,6 +132,36 @@ case "$args" in
     n=1; while [ -f "$C/volumes/$app/$n" ]; do n=$((n+1)); done
     printf '%s\n%s\n' "$name" "$args" > "$C/volumes/$app/$n"
     echo "ID: vol_fixture_$n"; exit 0 ;;
+  "deploy "*)
+    unk() { echo "stub: unknown flyctl args: $args"; exit 2; }
+    app=""; cfg=""; df=""; label=""; ctx=""; seen=""; shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --app|--config|--dockerfile|--image-label|--build-arg)
+          [ "$#" -ge 2 ] || unk
+          case "$1" in --app) app="$2" ;; --config) cfg="$2" ;; --dockerfile) df="$2" ;; --image-label) label="$2" ;; esac
+          seen+=" $1"; shift 2 ;;
+        --build-only|--push|--remote-only) seen+=" $1"; shift ;;
+        -*) unk ;;
+        *) [ "$#" = 1 ] || unk; ctx="$1"; shift ;;
+      esac
+    done
+    for need in --app --config --dockerfile --build-only --push --remote-only --image-label; do
+      case "$seen " in *" $need "*) ;; *) unk ;; esac
+    done
+    [ -f "$C/apps/$app" ] && [ -f "$cfg" ] && [ -f "$df" ] && [ -d "$ctx" ] || unk
+    n=0; c1=""; while IFS= read -r l || [ -n "$l" ]; do n=$((n+1)); c1="$l"; done < "$cfg"
+    [ "$n" = 1 ] && [ "$c1" = "app = \"$app\"" ] || unk
+    k="${label%%-*}"
+    while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$df" > "$C/builds/$k.Dockerfile"
+    for f in "$ctx"/* "$ctx"/*/* "$ctx"/*/*/*; do [ -f "$f" ] && printf '%s\n' "${f#"$ctx"/}"; done > "$C/builds/$k.files"
+    echo "--> Building image done"
+    noimg=""
+    if [ -f "$C/noimage" ]; then case "$args" in "$(line "$C/noimage")"*) noimg=1 ;; esac; fi
+    if [ -z "$noimg" ]; then
+      if [ -f "$C/imgstderr" ]; then echo "image: registry.fly.io/$app:$label" >&2; else echo "image: registry.fly.io/$app:$label"; fi
+    fi
+    echo "image size: 10 MB"; exit 0 ;;
   *) echo "stub: unknown flyctl args: $args"; exit 2 ;;
 esac
 STUB

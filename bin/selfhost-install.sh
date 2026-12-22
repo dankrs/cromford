@@ -308,7 +308,8 @@ slice_of() {  # slice_of <provider> <kind> <name> — `apply`, or the slice that
       if [ "$3" = "$(get HARNESS_HUB_BOX)" ]; then echo apply; else echo pool; fi ;;
     "fly volume")
       if [ "$3" = "$(get HARNESS_HUB_BOX)/hub_data" ]; then echo apply; else echo pool; fi ;;
-    "fly image")                echo C2b ;;
+    "fly image")
+      if [ "$3" = "$(get HARNESS_HUB_BOX)/base" ]; then echo apply; else echo C2b; fi ;;
     "fly machine")              echo C2c ;;
     fly\ *)                     echo pool ;;
     vm\ *)                      echo vm ;;
@@ -664,7 +665,7 @@ apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, F
 # The value of `$(dirname "$CONFIG")/hub-image.pins`, with no dirname: no tool
 # of the operator's PATH runs before the preflight moves the Fly token.
 case "$CONFIG" in */*) PINS_FILE="${CONFIG%/*}/hub-image.pins" ;; *) PINS_FILE="./hub-image.pins" ;; esac
-PIN_NAMES=(); PIN_N=(); PIN_V=()
+PIN_NAMES=(); PIN_N=(); PIN_V=(); IMG_STAMP=""
 is_hub_image() {  # is_hub_image <provider> <kind> <name> — rc 0 for a hub image row
   [ "$1 $2" = "fly image" ] || return 1
   case "$3" in "$(get HARNESS_HUB_BOX)"/*) return 0 ;; esac
@@ -681,9 +682,10 @@ pins_load() {  # pins_load <file> — PIN_N, PIN_V; each problem goes to PRE
   PIN_NAMES=()
   while read -r nm; do [ -z "$nm" ] || PIN_NAMES+=("$nm"); done <<< "$(bake_dep_names)"
   PIN_NAMES+=(claude_code codex pnpm)
-  if [ ! -f "$f" ]; then
+  if [ ! -e "$f" ]; then
     PRE+=("$f is absent (the hub image rows need it; copy env-templates/selfhost-hub-image.pins.example)"); return
   fi
+  if [ ! -f "$f" ] || [ ! -r "$f" ]; then PRE+=("$f cannot be read"); return; fi
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n+1))
     line="${line%$'\r'}"
@@ -698,6 +700,65 @@ pins_load() {  # pins_load <file> — PIN_N, PIN_V; each problem goes to PRE
     PIN_N+=("$k"); PIN_V+=("$v")
   done < "$f"
   for nm in ${PIN_NAMES[@]+"${PIN_NAMES[@]}"}; do pin_idx "$nm" || PRE+=("$f: $nm has no line"); done
+}
+# fly_build <timeout_s> <flyctl args...> — a build on Fly's remote builder.
+# CF_OUT is its stdout and stderr; stdin is /dev/null. The exit code is flyctl's.
+fly_build() {
+  local rc
+  CF_OUT=$(fly_run "$@" </dev/null 2>&1); rc=$?
+  N_CALLS=$((N_CALLS+1))
+  return "$rc"
+}
+# img_build <name> <label> <timeout_s> <dockerfile> <context> <build args...> —
+# the steps build, push check and ledger write of 1 image row. Each K=V is 1
+# --build-arg. rc 0 when the image is in the ledger.
+img_build() {
+  local name="$1" label="$2" t="$3" df="$4" ctx="$5" app="${1%/*}" a
+  local ref="registry.fly.io/${1%/*}:$2" toml="$WORK/hub-image/fly.toml"
+  local ba=()
+  shift 5
+  for a in "$@"; do ba+=(--build-arg "$a"); done
+  FAIL_STEP=build
+  printf 'app = "%s"\n' "$app" > "$toml"
+  echo "selfhost-install: fly image $name: the build runs on Fly's remote builder (limit $t s); apply prints nothing until it ends" >&2
+  fly_build "$t" deploy --app "$app" --config "$toml" --dockerfile "$df" --build-only --push --remote-only \
+    --image-label "$label" ${ba[@]+"${ba[@]}"} "$ctx" || { FAIL_RC=$?; return 1; }
+  FAIL_STEP="push check"
+  case "$CF_OUT"$'\n' in
+    *"image: $ref "*|*"image: $ref"$'\n'*) ;;
+    *) FAIL_RC=1; CF_OUT="the build ended with rc 0 and its output has no \"image: $ref\" line; nothing was recorded"; return 1 ;;
+  esac
+  # The image is in the registry now. When this append fails, the next run builds it again.
+  ledger_add fly image "$name" "$ref" || { FAIL_RC=$?; FAIL_STEP="ledger write"; CF_OUT=""; return 1; }
+}
+# apply_fly_image <row index> <name> — ACT; on `failed`: FAIL_STEP, FAIL_RC, CF_OUT (the detail).
+# The base image is fly/Dockerfile with no project block and no bake-flyctl
+# block: fly/hub/Dockerfile installs its own flyctl.
+apply_fly_image() {
+  local name="$2" d nm arg out
+  local ba=()
+  ACT=failed; FAIL_RC=1; CF_OUT=""
+  FAIL_STEP=copy
+  work_dir || return
+  d="$WORK/hub-image/fly"
+  mkdir -p "$WORK/hub-image" && cp -R "$ROOT/fly" "$d" || { CF_OUT="cannot copy fly/ to the temp folder"; return; }
+  out=$(bake_render_dockerfile "$d/Dockerfile" "$d/Dockerfile.hub-base" 2>&1) \
+    || { CF_OUT="fly/Dockerfile: the project blocks cannot be cut"$'\n'"$out"; return; }
+  awk '$0 == "# >>> bake-flyctl" { o++; cut = 1; next }
+       $0 == "# <<< bake-flyctl" { c++; if (c > o) bad = 1; cut = 0; next }
+       !cut { print }
+       END { exit (o == 1 && c == 1 && !bad) ? 0 : 1 }' "$d/Dockerfile.hub-base" > "$d/Dockerfile.cut" \
+    && mv "$d/Dockerfile.cut" "$d/Dockerfile.hub-base" \
+    || { CF_OUT='fly/Dockerfile does not hold exactly 1 "# >>> bake-flyctl" line with 1 "# <<< bake-flyctl" line after it'; return; }
+  if grep -qF /root/.fly/bin "$d/Dockerfile.hub-base"; then
+    CF_OUT="fly/Dockerfile names /root/.fly/bin outside its bake-flyctl block, and fly/hub/Dockerfile refuses a base that has a flyctl there"; return
+  fi
+  while read -r nm arg _; do
+    [ -z "$nm" ] || [ "$nm" = flyctl ] || ba+=("$arg=$(pin "$nm")")
+  done <<< "$(bake_deps)"
+  img_build "$name" "base-$IMG_STAMP" 3600 "$d/Dockerfile.hub-base" "$d" ${ba[@]+"${ba[@]}"} \
+    "CLAUDE_CODE_VERSION=$(pin claude_code)" "CODEX_VERSION=$(pin codex)" || return
+  ACT=created
 }
 
 # The preflight ends before the first RESOURCE line prints. It runs only when a
@@ -758,7 +819,8 @@ if [ "$MODE" = apply ]; then
       if [ -f "$ROOT/bin/lib/bake-deps.sh" ]; then
         # shellcheck source=bin/lib/bake-deps.sh
         . "$ROOT/bin/lib/bake-deps.sh"
-        pins_load "$PINS_FILE"
+        if [ -n "$(bake_dep_names 2>/dev/null)" ]; then pins_load "$PINS_FILE"
+        else PRE+=("bin/lib/bake-deps.sh gives no pin name (the hub image rows are built from it)"); fi
       fi
     fi
     [ ! -e "$STATE" ] || [ -d "$STATE" ] || PRE+=("$STATE exists and is not a directory")
@@ -789,7 +851,7 @@ if [ "$MODE" = apply ]; then
       HMF_FLYCTL=fly_seam
     fi
     mkdir -p "$STATE" || { echo "selfhost-install: cannot make $STATE; nothing was created" >&2; exit 4; }
-    NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); IMG_STAMP="${NOW//[-:]/}"
   fi
 fi
 
@@ -818,6 +880,7 @@ for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
       if [ "$sl" != apply ]; then act="pending($sl)"; N_PEND=$((N_PEND+1))
       else
         if [ "${R_KIND[$i]}" = worker ]; then apply_worker "$name"
+        elif [ "${R_PROV[$i]} ${R_KIND[$i]}" = "fly image" ]; then apply_fly_image "$i" "$name"
         elif [ "${R_PROV[$i]}" = fly ]; then apply_fly "$i" "$name"
         else apply_row "$i" "$name"; fi
         act="$ACT"
