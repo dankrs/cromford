@@ -99,6 +99,11 @@ run over a full ledger needs no token.
   - `tests/selfhost-install-dryrun.bh-4081-test.sh` and the golden file
     `tests/fixtures/selfhost/oauth-plan.bh-9335.golden` name the 3 new rows in
     the plan.
+- Lints run on the build machine (WSL2): `bin/ci-shellcheck.sh` on
+  `bin/selfhost-install.sh`, `tests/lib/selfhost-fly-stub.sh` and
+  `tests/selfhost-install-apply-fly-hub.bh-4081-test.sh`. It used ShellCheck
+  0.11.0 from its cache, at severity `error`, and reported 0 findings. The
+  CI run is the next check of that.
 
 ## Not proven
 
@@ -114,8 +119,7 @@ run over a full ledger needs no token.
 - Whether Fly's volume list shows a new volume at once. If it does not, the row
   fails at `id lookup`. The operator then looks at the app's volumes
   (`fly volumes list -a <app>`) before a rerun.
-- That `shellcheck` ran. It is not installed in the WSL of the build machine, so
-  CI is the first run.
+
 
 ## Known limits
 
