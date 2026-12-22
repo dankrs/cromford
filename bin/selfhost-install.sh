@@ -559,13 +559,20 @@ work_dir() {  # work_dir — make $WORK and its exit trap, once
   trap 'rm -rf "$WORK"' EXIT
 }
 # fly_run <timeout_s> <flyctl args...> — flyctl under timeout, with the
-# operator's FLY_API_TOKEN also as FLY_ACCESS_TOKEN, so a FLY_ACCESS_TOKEN of
-# another account in the shell is never used.
+# operator's Fly token (FLY_TOKEN, not exported; see the preflight) as
+# FLY_API_TOKEN and FLY_ACCESS_TOKEN of this command only. So no other child
+# gets it, and a FLY_ACCESS_TOKEN of another account is never used.
 fly_run() {
   local t="$1"; shift
-  FLY_API_TOKEN="$FLY_API_TOKEN" FLY_ACCESS_TOKEN="$FLY_API_TOKEN" timeout "$t" "$FLY_BIN" "$@"
+  FLY_API_TOKEN="$FLY_TOKEN" FLY_ACCESS_TOKEN="$FLY_TOKEN" timeout "$t" "$FLY_BIN" "$@"
 }
-fly_seam() { fly_run 120 "$@"; }
+fly_seam() {
+  # `apps list` lists the apps of every org the token can see. An app of
+  # another org with the hub's name must not be adopted, so the lookup names
+  # FLY_ORG.
+  if [ "${1:-} ${2:-}" = "apps list" ]; then fly_run 120 "$@" --org "$(get FLY_ORG)"
+  else fly_run 120 "$@"; fi
+}
 # fly_do <command...> — FLY_OUT is its stdout, CF_OUT its stderr; stdin is
 # /dev/null. The exit code is the command's.
 fly_do() {
@@ -599,6 +606,11 @@ apply_fly() {  # apply_fly <row index> <name> — ACT; on `failed`: FAIL_STEP, F
 # The preflight ends before the first RESOURCE line prints. It runs only when a
 # row needs a provider call, so a rerun over a full ledger needs no token.
 if [ "$MODE" = apply ]; then
+  # The Fly token moves to a shell variable that is not exported, before any
+  # child runs: only flyctl gets it (fly_run), never wrangler, a generator or
+  # npm ci. `unset` first, so a FLY_TOKEN exported by the shell is not kept.
+  unset FLY_TOKEN; FLY_TOKEN="${FLY_API_TOKEN:-}"
+  unset FLY_API_TOKEN FLY_ACCESS_TOKEN
   need_cf=0; need_fly=0; need_tree=0
   for i in "${!R_ID[@]}"; do
     [ -z "$(false_term "${R_WHEN[$i]}")" ] || continue
@@ -619,7 +631,7 @@ if [ "$MODE" = apply ]; then
       command -v timeout >/dev/null 2>&1 || PRE+=("timeout is not on PATH (GNU coreutils)")
     fi
     if [ "$need_fly" = 1 ]; then
-      [ -n "${FLY_API_TOKEN:-}" ] || PRE+=("FLY_API_TOKEN is not set in the environment")
+      [ -n "$FLY_TOKEN" ] || PRE+=("FLY_API_TOKEN is not set in the environment")
       for b in flyctl fly; do command -v "$b" >/dev/null 2>&1 && { FLY_BIN="$b"; break; }; done
       [ -n "$FLY_BIN" ] || PRE+=("flyctl is not on PATH (the Fly rows run through it)")
       command -v jq >/dev/null 2>&1 || PRE+=("jq is not on PATH (the Fly lookups read JSON with it)")
@@ -702,7 +714,7 @@ for i in ${ROW_ORDER[@]+"${ROW_ORDER[@]}"}; do
       echo "selfhost-install: ${R_PROV[$i]} ${R_KIND[$i]} $name: $FAIL_STEP failed (rc $FAIL_RC); $N_WRITES row(s) of this run are in the ledger; fix the cause and run the same command again" >&2
       tok="${CLOUDFLARE_API_TOKEN:-}"
       [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
-      tok="${FLY_API_TOKEN:-}"
+      tok="${FLY_TOKEN:-}"
       [ -z "$tok" ] || CF_OUT="${CF_OUT//"$tok"/***}"
       [ -z "$CF_OUT" ] || printf '%s\n' "$CF_OUT" | tail -n 20 | sed 's/^/  /' >&2
       break 2

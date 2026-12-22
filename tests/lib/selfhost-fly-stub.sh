@@ -15,8 +15,9 @@
 # so it runs on a PATH that holds few tools.
 #
 # Calls it knows:
-#   apps list --json
-#   apps create <app> --org <org>
+#   apps list --json --org <org>   (the apps of that org only; a bare
+#                                   `apps list --json` is an unknown call)
+#   apps create <app> --org <org>  (a name taken in any org fails)
 #   volumes list -a <app> --json
 #   volumes create <name> -a <app> --size <n> -r <region> --vm-size <s> --vm-memory <m> -y
 # Any other call prints `stub: unknown flyctl args: <args>` and exits 2.
@@ -67,10 +68,11 @@ if [ -f "$C/garbage" ]; then
   case "$args" in "$f"*) echo "not json"; exit 0 ;; esac
 fi
 case "$args" in
-  "apps list --json")
+  "apps list --json --org "*)
+    [ "$#" = 5 ] || { echo "stub: unknown flyctl args: $args"; exit 2; }
     out="["; sep=""
     for a in "$C/apps"/*; do
-      [ -f "$a" ] || continue
+      [ -f "$a" ] && [ "$(line "$a")" = "$5" ] || continue
       out+="$sep{\"Name\": \"${a##*/}\", \"Organization\": {\"Slug\": \"$(line "$a")\"}}"; sep=", "
     done
     echo "$out]"; exit 0 ;;

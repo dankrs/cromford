@@ -8,7 +8,8 @@
 # tests/lib/selfhost-fly-stub.sh over a fake Fly account in the scratch dir.
 # Each apply case starts with the 7 Cloudflare rows in the ledger. No case
 # reaches a network: wrangler, gh, curl, wget, npx, npm and git are PATH stubs
-# that must never be called.
+# that must never be called. Only X1 puts a wrapper npx first on PATH, over the
+# wrangler stub of tests/lib/selfhost-wrangler-stub.sh.
 #
 #   S1  the 5 new settings: blank is allowed, a bad form is refused, all
 #       refusals come in 1 message, the key value is never printed
@@ -18,7 +19,12 @@
 #       other Fly rows print pending(C2a), pending(C2b), pending(C2c), pending(pool)
 #   H3  an app that exists is `exists`, with no create
 #   H4  each call had the token as both variables, no stdin, under timeout 120;
-#       the token is in no argument and no output; no wrangler call
+#       the token is in no argument and no output; no wrangler call. The run
+#       gets a stdin that is a file, so only the installer's redirect gives
+#       flyctl /dev/null
+#   O1  an app with the hub's name in another org is not adopted: the lookup
+#       is scoped to FLY_ORG, the create fails, nothing is recorded
+#   X1  both providers have work: wrangler (npx) sees no Fly token, flyctl does
 #   P1  no Fly token: rc 4, 0 calls; no Cloudflare token is asked for
 #   P2  no flyctl and no fly: rc 4 (P2b: `fly` alone is enough)
 #   P3  no jq: rc 4
@@ -148,6 +154,7 @@ fresh h1; apply
 has "RESOURCE fly app acme-hub created from=HARNESS_HUB_BOX" && ok || bad "H1 no created row for the app"
 grep -q $'^fly\tapp\tacme-hub\tacme-hub\t[0-9]\{4\}-' "$ST/ledger.tsv" && ok || bad "H1 no ledger line for the app"
 grep -qF 'apps create acme-hub --org acme-fly|' "$FLY_LOG" && ok || bad "H1 the create did not carry the app and the org"
+grep -qF 'apps list --json --org acme-fly|' "$FLY_LOG" && ok || bad "H1 the lookup is not scoped to the org: $(cat "$FLY_LOG")"
 [ "$(cat "$FLY_CLOUD/apps/acme-hub" 2>/dev/null)" = acme-fly ] && ok || bad "H1 the fake account has no app in the org"
 grep -q 'pending(C2)' <<< "$OUT" && bad "H1 a row still prints pending(C2)" || ok
 [ "$(grep -c '^RESOURCE fly image .* pending(C2b) ' <<< "$OUT")" = 2 ] && ok || bad "H1 the 2 image rows are not pending(C2b)"
@@ -160,11 +167,36 @@ has "RESOURCE fly app acme-hub exists from=HARNESS_HUB_BOX" && ok || bad "H3 an 
 grep -q '^apps create' "$FLY_LOG" && bad "H3 a create ran for an app that exists" || ok
 
 # ── H4: what each call got, also with a stale FLY_ACCESS_TOKEN in the shell ──
-fresh h4; OUT=$(FLY_ACCESS_TOKEN=fixture-do-not-ship-other FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/h4.err"); RC=$?
+fresh h4; OUT=$(FLY_ACCESS_TOKEN=fixture-do-not-ship-other FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$T/full.conf" --apply --state "$ST" < "$T/full.conf" 2>"$T/h4.err"); RC=$?
 [ "$(calls_n)" -ge 2 ] && ! grep -v '|token=set|access=same|stdin=/dev/null|under=timeout 120$' "$FLY_LOG" | grep -q . && ok || bad "H4 a call lacked the token, had another access token, had a stdin or ran outside timeout 120: $(cat "$FLY_LOG")"
 printf '%s\n' "$OUT" > "$T/h4.out"
 grep -qF "$FTOKEN" "$FLY_LOG" "$T/h4.err" "$T/h4.out" && bad "H4 the token is in an argument or in output" || ok
 grep -q '^npx\|^wrangler' "$T/forbidden.log" && bad "H4 a run with only Fly work called wrangler" || ok
+
+# ── O1: an app with the hub's name in another org ────────────────────────────
+fresh o1; echo other-org > "$FLY_CLOUD/apps/acme-hub"; apply
+[ "$RC" = 5 ] && ok || bad "O1 rc=$RC, want 5 ($OUT)"
+grep -q '^apps list .*--org acme-fly|' "$FLY_LOG" && ok || bad "O1 the lookup is not scoped to the org: $(cat "$FLY_LOG")"
+grep -qF 'fly app acme-hub: create failed (rc 2)' <<< "$ERR" && grep -qF 'Name has already been taken' <<< "$ERR" && ok || bad "O1 the failure does not show the create and Fly's answer: $ERR"
+[ "$(ledger_n)" = 7 ] && ! grep -q '^fly' "$ST/ledger.tsv" && ok || bad "O1 an app of another org was recorded: $(grep '^fly' "$ST/ledger.tsv")"
+[ "$(cat "$FLY_CLOUD/apps/acme-hub")" = other-org ] && ok || bad "O1 the app of the other org changed"
+
+# ── X1: both providers have work; the Fly token reaches only flyctl ──────────
+# npx is a wrapper, first on PATH for this case only: it logs whether the Fly
+# token variables are in its environment, then runs the wrangler stub.
+. "$(dirname "$0")/lib/selfhost-wrangler-stub.sh" || exit 1
+selfhost_wrangler_stub "$T/wstub"
+mkdir -p "$T/x1.bin" "$T/npm"
+printf '#!/bin/bash\na=unset; [ -n "${FLY_API_TOKEN:-}" ] && a=set\nb=unset; [ -n "${FLY_ACCESS_TOKEN:-}" ] && b=set\necho "fly_api=$a fly_access=$b" >> "%s/x1.npx.log"\nexec %q "$@"\n' "$T" "$T/wstub/npx" > "$T/x1.bin/npx"
+chmod +x "$T/x1.bin/npx"; : > "$T/x1.npx.log"
+fresh x1; grep -v $'^cloudflare\tkv\t' "$ST/ledger.tsv" > "$T/x1.ledger" && mv "$T/x1.ledger" "$ST/ledger.tsv"
+mkdir -p "$T/x1/wcloud/d1" "$T/x1/wcloud/kv" "$T/x1/wcloud/r2"
+OUT=$(PATH="$T/x1.bin:$PATH" STUB_CLOUD="$T/x1/wcloud" STUB_LOG="$T/x1/wcalls.log" npm_config_cache="$T/npm" \
+  FLY_ACCESS_TOKEN=fixture-do-not-ship-other FLY_API_TOKEN="$FTOKEN" CLOUDFLARE_API_TOKEN=fixture-do-not-ship-cf-token \
+  bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/x1.err"); RC=$?; ERR=$(cat "$T/x1.err")
+[ "$RC" = 0 ] && has "RESOURCE cloudflare kv harness-watchdog created from=fixed" && ok || bad "X1 rc=$RC, want 0 and the kv row created ($ERR)"
+[ "$(grep -c . "$T/x1.npx.log")" -ge 1 ] && ! grep -qv '^fly_api=unset fly_access=unset$' "$T/x1.npx.log" && ok || bad "X1 a wrangler call saw a Fly token: $(cat "$T/x1.npx.log")"
+[ "$(calls_n)" -ge 1 ] && ! grep -v '|token=set|access=same|' "$FLY_LOG" | grep -q . && ok || bad "X1 a flyctl call lacked the token: $(cat "$FLY_LOG")"
 
 # ── P1: no Fly token ─────────────────────────────────────────────────────────
 fresh p1; OUT=$(bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/p1.err"); RC=$?; ERR=$(cat "$T/p1.err")
