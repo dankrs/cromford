@@ -5,11 +5,13 @@
 #
 # That prints the plan (every resource, every env line, every cap, every secret
 # name) and creates nothing. Add --apply --state <dir> to create the Cloudflare
-# storage and the 3 workers. The other rows are still built by hand.
+# storage and the 3 workers. With SELFHOST_HUB=fly it also creates the hub's Fly
+# app and volume. The other rows are still built by hand.
 #
 # SECRETS NEVER GO IN THIS FILE. No tokens, keys or passwords: the installer
 # refuses any key that looks like one. --apply reads the Cloudflare API token
-# from the environment variable CLOUDFLARE_API_TOKEN. Every other secret is
+# from the environment variable CLOUDFLARE_API_TOKEN and the Fly API token from
+# FLY_API_TOKEN. Every other secret is
 # kept only under /etc/harness/env/ on the box. The plan lists their NAMES.
 #
 # The file is read as data, KEY=value per line, never sourced. Unknown keys and
@@ -43,7 +45,10 @@ SELFHOST_GH_AUTH=
 # ── Hub and build pool ───────────────────────────────────────────────────────
 # Box naming: a project with no box column is owned by <prefix><project>.
 HARNESS_BOX_PREFIX=
-# The hub's name (catalog rows fly-hub-app and fly-hub-volume when on Fly).
+# The hub's name. On Fly it is the app name, and the 5 catalog rows fly-hub-app,
+# fly-hub-volume, fly-hub-image-base, fly-hub-image and fly-hub-machine take
+# their names from it. A Fly app name is global: a name that another account
+# holds makes the app create fail.
 HARNESS_HUB_BOX=
 # fly = the hub runs as a Fly app, vm = a VM you already have.
 SELFHOST_HUB=
@@ -51,19 +56,20 @@ SELFHOST_HUB=
 SELFHOST_HUB_HOST=
 # Your Fly org, needed when the hub or the pool is on Fly.
 FLY_ORG=
-# The Fly region of the hub app and its volume, a 3-letter code such as iad.
+# The Fly region of the volume and the machine, a 3-letter code such as iad.
 # No default: the region sets the price and the latency.
 SELFHOST_HUB_REGION=
-# The hub machine's size name, such as shared-cpu-4x (see the Fly pricing page).
-# No default: the size sets the bill.
+# The hub machine's size name, a Fly machine size name. The price of a size is
+# in docs/SELF-HOST.md, section 3. No default: the size sets the bill.
 SELFHOST_HUB_VM_SIZE=
-# The hub machine's memory in MB, a whole number such as 8192.
+# The hub machine's memory in MB, a whole number.
 # No default: the memory sets the bill.
 SELFHOST_HUB_VM_MEMORY_MB=
-# The hub volume's size in GB, a whole number such as 50.
+# The hub volume's size in GB, a whole number.
 # No default: the size sets the bill.
 SELFHOST_HUB_VOLUME_GB=
-# The whole line of your .pub file (type, key, comment). A public key is not a secret.
+# The ssh public key that the hub lets in: the whole line of your .pub file
+# (type, key, comment). A public key is not a secret.
 SELFHOST_HUB_SSH_PUBKEY=
 # fly = one Fly build app per project, local = builds run on the hub.
 SELFHOST_POOL=

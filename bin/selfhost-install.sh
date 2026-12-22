@@ -5,7 +5,8 @@
 # Telegram/Slack). The dry-run reads the settings, validates them, and prints
 # the plan. It makes no network call and writes nothing. --apply creates the
 # Cloudflare storage rows (2 D1 databases, the watchdog KV namespace, the R2
-# bucket) and deploys 3 workers. Every other row prints `pending(<slice>)` and
+# bucket) and deploys 3 workers. With SELFHOST_HUB=fly it also creates the
+# hub's Fly app and volume. Every other row prints `pending(<slice>)` and
 # is still built by hand. The SETTING rows are written by bin/load-project.sh
 # --claude-auth/--runner-lock and by the console screen Settings > hub >
 # PROJECT ACCOUNTS.
@@ -35,6 +36,18 @@
 #                bin/lib/wrangler-run.sh. The token is read from the
 #                environment variable CLOUDFLARE_API_TOKEN only and is never
 #                printed. The same command continues a run that failed.
+#                With SELFHOST_HUB=fly, apply also builds the hub's Fly app
+#                and the hub's Fly volume. It looks the app up in FLY_ORG and
+#                the volume in that app, creates what is absent, and appends
+#                one ledger line when Fly confirms. The volume create carries
+#                the region, the size in GB and the machine size and memory of
+#                SELFHOST_HUB_REGION, _VOLUME_GB, _VM_SIZE and _VM_MEMORY_MB.
+#                These have no default and the volume row needs all 4. The Fly
+#                token is read from the environment variable FLY_API_TOKEN only
+#                and is never printed. Apply takes it out of its own
+#                environment at the start, and only flyctl gets it. A Fly row
+#                needs flyctl (or fly), jq and timeout on PATH. The 2 hub image
+#                rows print pending(C2b) and the hub machine row pending(C2c).
 #
 # The resource list is catalog/selfhost/resources.tsv (SELFHOST_CATALOG
 # overrides the path). The settings file is read as data, never sourced: an
@@ -70,7 +83,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CATALOG="${SELFHOST_CATALOG:-$ROOT/catalog/selfhost/resources.tsv}"
 CONFIG=""; STATE=""; MODE=dry-run; SAW_DRY=""
 
-usage() { sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,78p' "$0" | sed 's/^# \{0,1\}//'; }
 die_usage() { echo "selfhost-install: $1" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do

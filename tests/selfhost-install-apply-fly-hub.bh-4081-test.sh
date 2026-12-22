@@ -219,7 +219,7 @@ has "RESOURCE vm host hub.acme.example pending(vm) from=SELFHOST_HUB_HOST" && ok
 
 # ── H4: what each call got, also with a stale FLY_ACCESS_TOKEN in the shell ──
 fresh h4; OUT=$(FLY_ACCESS_TOKEN=fixture-do-not-ship-other FLY_API_TOKEN="$FTOKEN" bash "$SH" --config "$T/full.conf" --apply --state "$ST" < "$T/full.conf" 2>"$T/h4.err"); RC=$?
-[ "$(calls_n)" -ge 2 ] && ! grep -v '|token=set|access=same|stdin=/dev/null|under=timeout 120$' "$FLY_LOG" | grep -q . && ok || bad "H4 a call lacked the token, had another access token, had a stdin or ran outside timeout 120: $(cat "$FLY_LOG")"
+[ "$(calls_n)" -ge 2 ] && [ "$(grep -vc '|token=set|access=same|stdin=/dev/null|under=timeout 120$' "$FLY_LOG")" = 0 ] && ok || bad "H4 a call lacked the token, had another access token, had a stdin or ran outside timeout 120: $(cat "$FLY_LOG")"
 printf '%s\n' "$OUT" > "$T/h4.out"
 grep -qF "$FTOKEN" "$FLY_LOG" "$T/h4.err" "$T/h4.out" && bad "H4 the token is in an argument or in output" || ok
 grep -q '^npx\|^wrangler' "$T/forbidden.log" && bad "H4 a run with only Fly work called wrangler" || ok
@@ -248,7 +248,7 @@ OUT=$(PATH="$T/x1.bin:$PATH" STUB_CLOUD="$T/x1/wcloud" STUB_LOG="$T/x1/wcalls.lo
   FLY_TOKEN=fixture-do-not-ship-stale bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/x1.err"); RC=$?; ERR=$(cat "$T/x1.err")
 [ "$RC" = 0 ] && has "RESOURCE cloudflare kv harness-watchdog created from=fixed" && ok || bad "X1 rc=$RC, want 0 and the kv row created ($ERR)"
 [ "$(grep -c . "$T/x1.npx.log")" -ge 1 ] && ! grep -qv '^fly_api=unset fly_access=unset fly_token=unset$' "$T/x1.npx.log" && ok || bad "X1 a wrangler call saw a Fly token: $(cat "$T/x1.npx.log")"
-[ "$(calls_n)" -ge 1 ] && ! grep -v '|token=set|access=same|' "$FLY_LOG" | grep -q . && ok || bad "X1 a flyctl call lacked the token: $(cat "$FLY_LOG")"
+[ "$(calls_n)" -ge 1 ] && [ "$(grep -vc '|token=set|access=same|' "$FLY_LOG")" = 0 ] && ok || bad "X1 a flyctl call lacked the token: $(cat "$FLY_LOG")"
 
 # ── P1: no Fly token ─────────────────────────────────────────────────────────
 fresh p1; OUT=$(bash "$SH" --config "$T/full.conf" --apply --state "$ST" 2>"$T/p1.err"); RC=$?; ERR=$(cat "$T/p1.err")
@@ -337,6 +337,17 @@ fresh f6; echo 'volumes list' > "$FLY_CLOUD/garbage"; apply
 [ "$RC" = 5 ] && grep -qF 'fly volume acme-hub/hub_data: lookup failed (rc 2)' <<< "$ERR" && ok || bad "F6 rc=$RC, want 5 and lookup failed (rc 2) ($ERR)"
 grep -q '^volumes create' "$FLY_LOG" && bad "F6 a lookup that cannot read tried a create" || ok
 
+# ── D1: the guide, the template and the script say what apply builds now ─────
+G="$REPO/docs/SELF-HOST.md"
+grep -qF 'FLY_API_TOKEN' "$G" && grep -qF 'flyctl' "$G" && ok || bad "D1 the guide does not name the Fly token and flyctl"
+for k in SELFHOST_HUB_REGION SELFHOST_HUB_VM_SIZE SELFHOST_HUB_VM_MEMORY_MB SELFHOST_HUB_VOLUME_GB SELFHOST_HUB_SSH_PUBKEY; do
+  grep -qF "$k" "$G" && ok || bad "D1 the guide does not name $k"
+done
+grep -qF 'pending(C2b)' "$G" && grep -qF 'pending(C2c)' "$G" && ok || bad "D1 the guide does not say which hub rows are not built"
+grep -qF 'catalog/fly-prices.json' "$G" && ok || bad "D1 the guide does not say where the price of a size comes from"
+bash "$SH" --help | grep -qF 'FLY_API_TOKEN' && ok || bad "D1 --help does not name the Fly token"
+bash "$SH" --help | tail -1 | grep -q '^Exit: ' && ok || bad "D1 --help does not end at the Exit line"
+grep -qF 'FLY_API_TOKEN' "$TPL" && ok || bad "D1 the template header does not name the Fly token"
 [ -s "$T/forbidden.log" ] && bad "a forbidden command ran: $(head -3 "$T/forbidden.log")" || ok
 echo "selfhost-install-apply-fly-hub.bh-4081: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

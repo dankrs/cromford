@@ -16,8 +16,11 @@ install needs. The dry-run makes no network call and writes nothing.
 The step that creates resources (`--apply`) is built for the Cloudflare
 storage and the 3 workers: the 2 D1 databases, the watchdog KV namespace,
 the R2 bucket, and the `harness-jobs`, `harness-locks` and `harness-watchdog`
-workers. It does not create the console, the hub, the build pool, or the
-GitHub, model and chat connections yet. It sets no worker secret.
+workers. With `SELFHOST_HUB=fly` it also creates the hub's Fly app and the
+hub's Fly volume. It does not build the hub image or the hub machine yet, so
+there is no hub to log in to after this stage. It does not create the console,
+the build pool, or the GitHub, model and chat connections. It sets no worker
+secret.
 
 So the dry-run is how you prove your settings are complete. Creating the
 other resources is still done by hand, and
@@ -67,7 +70,8 @@ which settings turn a row on, `per-project` rows repeat once per project, and
 **Cost.** The catalog has no price column, so this page gives no dollar
 figures. Here's what your bill scales with:
 
-- The hub: one Fly app and one volume, or the VM you already pay for.
+- The hub: one Fly app, one volume and one machine, or the VM you already pay
+  for. Section 3 says how to price the size you pick.
 - The build pool: one Fly app and one volume per project when `SELFHOST_POOL=fly`.
 - Model spend, which is per call. This is the part the caps in section 8 hold down.
 - The Cloudflare resources above. They're small, but they're on your account.
@@ -114,11 +118,36 @@ nothing defaults to someone else's account.
 | `SELFHOST_HUB` | `fly` to run the hub as a Fly app, `vm` for a VM you already have | Your choice |
 | `SELFHOST_HUB_HOST` | The VM's hostname or address. Needed only when `SELFHOST_HUB=vm` | Your VM provider |
 | `FLY_ORG` | Your Fly org. Needed when the hub or the pool is on Fly | The Fly dashboard |
-| `SELFHOST_HUB_REGION` | The Fly region of the hub app and its volume, a 3-letter code such as `iad`. Ships blank | The Fly regions list |
-| `SELFHOST_HUB_VM_SIZE` | The hub machine size name, such as `shared-cpu-4x`. Ships blank because the size sets the bill | The Fly pricing page |
-| `SELFHOST_HUB_VM_MEMORY_MB` | The hub machine memory in MB, a whole number such as `8192`. Ships blank because the memory sets the bill | The Fly pricing page |
-| `SELFHOST_HUB_VOLUME_GB` | The hub volume size in GB, a whole number such as `50`. Ships blank because the size sets the bill | The Fly pricing page |
-| `SELFHOST_HUB_SSH_PUBKEY` | The whole line of your `.pub` file. A public key is not a secret | Your `.pub` file, for example under `~/.ssh/` |
+| `SELFHOST_HUB_REGION` | The Fly region of the volume and the machine, a 3-letter code such as `iad`. Ships blank | The Fly regions list |
+| `SELFHOST_HUB_VM_SIZE` | The hub machine size, a Fly machine size name. Ships blank because the size sets the bill | Your choice. See "Price a size" below |
+| `SELFHOST_HUB_VM_MEMORY_MB` | The hub machine memory in MB, a whole number. Ships blank because the memory sets the bill | Your choice. See "Price a size" below |
+| `SELFHOST_HUB_VOLUME_GB` | The hub volume size in GB, a whole number. Ships blank because the size sets the bill | Your choice. See "Price a size" below |
+| `SELFHOST_HUB_SSH_PUBKEY` | The ssh public key that the hub lets in: the whole line of your `.pub` file. A public key is not a secret | Your `.pub` file, for example under `~/.ssh/` |
+
+The 4 settings `SELFHOST_HUB_REGION`, `SELFHOST_HUB_VM_SIZE`,
+`SELFHOST_HUB_VM_MEMORY_MB` and `SELFHOST_HUB_VOLUME_GB` have no default. The
+dry-run accepts them blank. `--apply` refuses to create the hub volume while
+any of the 4 is blank (section 11). The installer checks the form of each one
+that you fill in: a 3-letter region code, a size name of lower-case letters,
+digits and `-`, and a whole number above 0 for the memory and the volume
+size. It does not ask Fly whether the region or the size exists. The installer
+checks that `SELFHOST_HUB_SSH_PUBKEY` is one OpenSSH public key line. No part
+of `--apply` uses the key yet.
+
+**Price a size.** The installer prints no price. Two sources give one:
+
+- [catalog/fly-prices.json](../catalog/fly-prices.json) holds the list rates
+  that this repo uses to estimate Fly spend, as of 2026-09-14: a rate per core
+  per month (one for shared CPUs and one for performance CPUs), a rate per GB
+  of memory per month and a rate per GB of volume per month. These are list
+  rates read by hand, not a quote, and they are dated.
+- Fly's pricing page, <https://fly.io/docs/about/pricing/>, has the current
+  rates.
+
+To price a size, take the rates for the kind of CPU your size uses and
+multiply: its cores, its memory in GB, and your volume size in GB. Take the
+cores and the memory of each size from Fly's own list of machine sizes. This
+page gives no total for any size.
 | `SELFHOST_POOL` | `fly` for one build app per project, `local` to build on the hub | Your choice |
 | `SELFHOST_PROJECTS` | The repos to watch, space-separated `name=owner/repo`, where `name` is lowercase letters, digits and hyphens | The repos you want built |
 | `SELFHOST_MODEL_AUTH` | `oauth` for a Claude Code subscription token, `api-key` for an Anthropic API key | Your choice |
@@ -146,7 +175,7 @@ How an API key project is billed, routed and locked:
 Least privilege for each credential:
 
 - Cloudflare: an API token limited to your one account, with edit rights only on D1, Workers, KV, R2 and Pages.
-- Fly: a token for your `FLY_ORG` only.
+- Fly: a token for your `FLY_ORG` only. See "The Fly token" in section 5.
 - GitHub: an App installed only on the repos the harness watches, or a token limited to the same repos.
 - R2 backup keys: read and write on your `BACKUP_S3_BUCKET` only.
 
@@ -189,8 +218,9 @@ is malformed.
 
 ## 5. Install
 
-`--apply` creates the Cloudflare storage rows of your plan and deploys the 3
-workers. Every other row is still built by hand from your dry-run plan,
+`--apply` creates the Cloudflare storage rows of your plan, deploys the 3
+workers, and, when `SELFHOST_HUB=fly`, creates the hub's Fly app and volume.
+Every other row is still built by hand from your dry-run plan,
 following [docs/OPERATOR-SETUP.md](OPERATOR-SETUP.md). The plan gives you the
 exact names, env lines and secret names to use.
 
@@ -259,10 +289,73 @@ the `harness-jobs` row made 36 calls: 1 `npm ci`, 34 for the schema and 1
 deploy. It took about 1.5 minutes. That time comes from 2 clocks, so it is an
 estimate. The time of a whole apply on a clean account is not measured yet.
 
+**The hub's Fly app and volume.** These 2 rows run only when `SELFHOST_HUB=fly`.
+A Fly row needs `flyctl` (or `fly`), `jq` and GNU `timeout` on the `PATH` of
+the shell that runs apply, and your Fly token in the environment variable
+`FLY_API_TOKEN`. Do not put the token in `selfhost.conf` or in any other file.
+The installer never prints it, and it masks it in any Fly output that it
+shows. Apply moves the token out of its own environment when it starts, so
+wrangler, the 4 generators and `npm ci` do not get it. Only `flyctl` gets it.
+Each row has these steps:
+
+| Row | Step | What it does |
+|---|---|---|
+| app `<HARNESS_HUB_BOX>` | `lookup` | Lists the apps of your `FLY_ORG` with `flyctl apps list --json --org <FLY_ORG>` and looks for the name. |
+| app `<HARNESS_HUB_BOX>` | `create` | Runs `flyctl apps create <name> --org <FLY_ORG>` when the name is absent. |
+| volume `<HARNESS_HUB_BOX>/hub_data` | `lookup` | Lists the volumes of the app with `flyctl volumes list -a <app> --json` and looks for the name `hub_data`. |
+| volume `<HARNESS_HUB_BOX>/hub_data` | `create` | Runs `flyctl volumes create hub_data -a <app>` with the size, the region, the machine size and the machine memory of your 4 settings, when the name is absent. |
+| volume `<HARNESS_HUB_BOX>/hub_data` | `id lookup` | Lists the volumes again to read the id of the new volume. |
+| both | `ledger write` | Appends the ledger line. |
+
+What to know about these rows:
+
+- Each Fly call has a 120 s limit.
+- The volume create carries the machine size and memory because a volume
+  lives on 1 host and the machine must run on that host. With the size and the
+  memory, Fly can place the volume on a host that has room for the machine.
+  No real run has checked that placement.
+- The volume is billed from the day it exists. Fly bills a volume on its
+  provisioned size, as the comment in `catalog/fly-prices.json` says. So the
+  volume costs money after this step, before any machine runs.
+- The app lookup is limited to your `FLY_ORG`. An app with the same name in
+  another org of yours is not adopted. A Fly app name is global, so the lookup
+  says the name is absent, and then the create fails with Fly's own message.
+  Section 11 has the fix.
+- An app or a volume that already has the name is recorded as it is, and the
+  row prints `exists`. Apply does not check the org of that app, or the size
+  or the region of that volume. If 2 volumes have the name `hub_data`, apply
+  records the first one that Fly lists.
+- A rerun makes no call for a row that the ledger lists.
+- The ledger id of the app row is the app name. The ledger id of the volume
+  row is the id that Fly gave the volume.
+- The 2 image rows (`<HARNESS_HUB_BOX>/base` and `<HARNESS_HUB_BOX>/hub`) print
+  `pending(C2b)`. The machine row prints `pending(C2c)`. The `fly` rows of the
+  build pool print `pending(pool)`. Build all of them by hand.
+
+**The Fly token.** Fly's docs, <https://docs.fly.io/security/tokens>, name these
+kinds: the auth token that `fly auth login` makes, which works across the orgs
+of your account; a deploy token for 1 app; an ssh token and a machine-exec
+token for 1 app; an org deploy token, which manages 1 org and its resources,
+including apps; and a read-only org token. Fly's command reference says that
+`fly tokens create org -o <org>` makes a token that can manage one
+organization and all of its apps and resources. Those pages do not say which
+kind can create an app or a volume, and a read-only token cannot create
+anything. No real run of this installer has proved which kind is enough. An
+operator can start with the org token from this command, and put it in
+`FLY_API_TOKEN`:
+
+```text
+fly tokens create org -o <org>
+```
+
+Fly prints the whole token with a prefix, `FlyV1 ` and a space. Fly's docs say
+that the prefix is part of the token, so copy the whole string and quote it
+when you set it.
+
 Apply prints one `RESOURCE` line per row, then a `SUMMARY`. The storage rows
 print first. The action says what happened to the row:
 
-- `created`: this run created it.
+- `created`: this run created it (a storage row, the hub's Fly app or the hub's Fly volume).
 - `deployed`: this run deployed the worker. If your account already had a
   worker with the same name, the deploy replaced its code and bindings.
 - `exists`: your account already had it. Apply did not change it.
@@ -270,8 +363,8 @@ print first. The action says what happened to the row:
 - `skip(<term>)`: a setting turns the row off.
 - `pending(<slice>)`: a later version of the installer creates it. Build it
   by hand today.
-- `failed`: a Cloudflare call or the ledger write failed, or a local step of
-  a worker row failed: `ids`, `copy`, `config`, `compose` (a generator),
+- `failed`: a Cloudflare call or the ledger write failed, or a Fly call
+  failed, or a local step of a worker row failed: `ids`, `copy`, `config`, `compose` (a generator),
   `install` (`npm ci`), or the local check of `schema` (no `schema.sql`, or
   0 statements). Apply stops at this row and prints the cause.
 
@@ -335,7 +428,11 @@ Apply does not write the `ENV`, `CAP` or `SETTING` lines of your plan yet.
 Exit codes of `--apply`: 0 means every row that apply builds is done, 4 means it refused
 before any call (no token, no `npx`, no `timeout`, or the state path is a
 file; for the `harness-jobs` row also no `npm`, no `jq`, a generator absent,
-or no GNU `find`), 5 means a row failed. Codes 1, 2 and 3 mean the same as in section 4.
+or no GNU `find`; for a Fly row also no `FLY_API_TOKEN`, no `flyctl` and no
+`fly`, no `jq`, or a blank size, region or volume setting), 5 means a row
+failed. Codes 1, 2 and 3 mean the same as in section 4. The preflight asks
+for a token only for a provider that has a row to build, so a rerun over a
+full ledger needs no token.
 
 ## 6. Onboard your first repo
 
@@ -420,8 +517,9 @@ bin/selfhost-install.sh --config selfhost.conf --dry-run
 ## 10. Uninstall
 
 The dry-run created nothing, so there's nothing to undo from it. `--apply`
-created the Cloudflare storage rows and the workers `harness-jobs`,
-`harness-locks` and `harness-watchdog`, and `<state-dir>/ledger.tsv` lists each one with its id. For resources you built by hand, the table in section 2 is
+created the Cloudflare storage rows, the workers `harness-jobs`,
+`harness-locks` and `harness-watchdog`, and, for a Fly hub, the Fly app and
+the Fly volume, and `<state-dir>/ledger.tsv` lists each one with its id. For resources you built by hand, the table in section 2 is
 the list to delete, filtered by your settings (your dry-run's `RESOURCE` lines
 show exactly which apply to you). Remove them in each provider's dashboard or
 CLI, then delete the secrets under `/etc/harness/env/` on each box. This page
@@ -464,3 +562,53 @@ of one that exists.
 Cause: `--apply` was passed with no `--state`, or `--config` was left off. Fix:
 add `--state <state-dir>` (see section 5), or run the exact command from
 section 4.
+
+**`--apply refused, nothing was created:` and a line about Fly.** Apply makes
+no call in this case and exits 4. The lines that name Fly are:
+`FLY_API_TOKEN is not set in the environment`,
+`flyctl is not on PATH (the Fly rows run through it)`,
+`jq is not on PATH (the Fly lookups read JSON with it)`,
+`timeout is not on PATH (GNU coreutils)`, and
+`<KEY> is blank (the hub volume needs it)`, where `<KEY>` is
+`SELFHOST_HUB_REGION`, `SELFHOST_HUB_VOLUME_GB`, `SELFHOST_HUB_VM_SIZE` or
+`SELFHOST_HUB_VM_MEMORY_MB`. Cause: the shell that runs apply lacks the tool or
+the token, or a setting that the volume needs is blank. Fix: install `flyctl`
+(or `fly`) and `jq` in that shell, export `FLY_API_TOKEN` there, or fill in the
+blank setting, then run the same command again. One message names every
+problem.
+
+**A setting of the hub is refused in the dry-run.** The texts are
+`SELFHOST_HUB_REGION=<value> is not a Fly region code (3 lower-case letters)`,
+`SELFHOST_HUB_VM_SIZE=<value> is not a machine size name (lower-case letters, digits and -)`,
+`SELFHOST_HUB_VM_MEMORY_MB=<value> is not a positive whole number`, the same
+for `SELFHOST_HUB_VOLUME_GB`, and
+`SELFHOST_HUB_SSH_PUBKEY is not an OpenSSH public key line`. Fix: correct the
+value to the form the text names. The installer never prints the key.
+
+**A Fly row prints `failed`.** The line that follows on stderr names the row and
+the step: `selfhost-install: fly app <name>: <step> failed (rc <n>)`, then
+Fly's own text under it with your token masked. Each fix below ends with the
+same command again. It continues from the failed row.
+
+- Step `lookup` (app or volume): the list call failed, or its answer was not
+  a JSON list. Apply makes no create after a failed lookup. Cause: the text
+  under the line names it, for example a token that Fly refuses or a network
+  failure. Fix: read that text and correct the cause. If the text says
+  `Fly answered: rate limited`, wait and run the command again.
+- Step `create` of the app: Fly refused the create. A Fly app name is global.
+  A name that another account holds fails here with Fly's message. So does a
+  name that an app of another org of yours holds, because the lookup only
+  looks at `FLY_ORG`. Nothing is written to the ledger. Fix: correct
+  `FLY_ORG`, or pick another value of `HARNESS_HUB_BOX`. Also read Fly's
+  text, because it names the cause.
+- Step `create` of the volume: Fly refused the volume create. The app is
+  already in the ledger. This call goes to `flyctl` directly, so the `rc` is
+  the one of `flyctl`, and the text is Fly's own. Fix: read the text, correct
+  the cause, and run the command again. The app row prints `recorded`.
+- Step `id lookup`: Fly created the volume, and the list call after it
+  failed. Apply writes no ledger line for the volume. Fix: list the volumes of
+  the app first with `fly volumes list -a <app>`. Then run the same command
+  again. It finds the volume and records it as `exists`.
+- Step `ledger write`: Fly confirmed, and the append to `ledger.tsv` failed.
+  Fix: make the state dir writable and run the command again. It finds the app
+  or the volume by lookup and records it as `exists`.
